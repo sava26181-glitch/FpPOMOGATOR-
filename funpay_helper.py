@@ -39,7 +39,7 @@ def api_url():
     return os.getenv("DEEPSEEK_URL", "https://api.deepseek.com").strip().rstrip("/")
 
 def auth():
-    return {"Authorization": f"Bearer {os.environ['DEEPSEEK_API_KEY'].strip()}"}
+    return {"Authorization": f"Bearer {''.join(os.environ['DEEPSEEK_API_KEY'].split())}"}
 
 def check_ai():
     try:
