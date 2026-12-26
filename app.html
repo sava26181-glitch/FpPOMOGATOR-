@@ -12,7 +12,7 @@ label.sw input{appearance:none;width:46px;height:28px;margin:0;padding:3px;borde
 label.sw input:before{content:"";display:block;width:20px;height:20px;border-radius:10px;background:#fff}
 label.sw input:checked{background:#fff}label.sw input:checked:before{background:#000;margin-left:18px}
 nav{position:fixed;left:12px;right:12px;bottom:12px;display:flex;padding:6px;backdrop-filter:blur(20px)}
-nav button{flex:1;background:none}nav .on{background:#333}.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+nav button{flex:1;background:none;padding:12px 2px;font-size:13px}nav .on{background:#333}.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 </style></head><body>
 <section id="lot"><h1>Новый лот</h1>
 Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button>
@@ -23,7 +23,9 @@ nav button{flex:1;background:none}nav .on{background:#333}.chips{display:flex;fl
 <button class="main" id="tsave">Сохранить</button><div id="list"></div></section>
 <section id="set" hidden><h1>Настройки</h1><div class="card" id="toggles"></div>
 База знаний для DeepSeek<textarea id="know" style="min-height:220px"></textarea><button class="main" id="ksave">Сохранить базу</button></section>
-<nav><button data-t="lot" class="on">Лот</button><button data-t="tpl">Описания</button><button data-t="set">Настройки</button></nav>
+<section id="stat" hidden><h1>Статистика</h1><button class="main" id="refresh">Обновить</button>
+<div class="card" id="report" style="white-space:pre-wrap;padding:16px">Нажмите «Обновить»</div></section>
+<nav><button data-t="lot" class="on">Лот</button><button data-t="tpl">Описания</button><button data-t="stat">Статистика</button><button data-t="set">Настройки</button></nav>
 <script>
 const tg=Telegram.WebApp,$=id=>document.getElementById(id);tg.ready();tg.expand();
 const say=t=>tg.showAlert?tg.showAlert(String(t).slice(0,250)):alert(t);
@@ -62,5 +64,7 @@ $('create').onclick=()=>{
 $('tsave').onclick=async()=>{if(!$('tname').value.trim()||!$('tbody').value)return say('Заполните оба поля');
   show(await api('template',{name:$('tname').value,body:$('tbody').value}));$('tname').value=$('tbody').value=''};
 $('ksave').onclick=async()=>{await api('setting',{key:'knowledge',value:$('know').value});say('Сохранено')};
+$('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;$('report').textContent='Считаю, это может занять минуту…';
+  try{$('report').textContent=(await api('stats')).text}catch(e){$('report').textContent='Не получилось: '+e}finally{b.disabled=false}};
 api('state').then(show);
 </script></body></html>

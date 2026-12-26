@@ -115,6 +115,10 @@ async def test_ai(m: Message):
     except Exception as e:
         await m.answer(f"Не получилось: {e}")
 
+@dp.message(Command("funpay"))
+async def funpay_status(m: Message):
+    await m.answer(await asyncio.to_thread(funpay_helper.diagnostics))
+
 @dp.message(Command("save"))
 async def save(m: Message):
     head, _, body = m.text.partition("\n")

@@ -2,6 +2,7 @@
 import asyncio, hashlib, hmac, json, os, time
 from urllib.parse import parse_qsl
 from aiohttp import web
+import stats
 import store
 
 def is_owner(init_data):
@@ -28,6 +29,8 @@ async def start(load_form, create_lot):
         elif name == "fields":
             data, options = load_form(int(body["node"]))
             return {"fields": {k: options.get(k) for k in data if k.startswith("fields[")}}
+        elif name == "stats":
+            return {"text": stats.report()}
         elif name == "lot":
             create_lot(body)
             return {"ok": True}
