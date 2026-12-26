@@ -7,6 +7,7 @@ Telegram-бот: создаёт лоты FunPay из сообщения.
 import asyncio, json, os
 import requests
 import webapp
+import stats
 from store import templates, save_template, delete_template, init
 from aiogram.types import MenuButtonWebApp, WebAppInfo
 from bs4 import BeautifulSoup
@@ -98,6 +99,21 @@ def keyboard(extra=()):
 
 def show(lot):
     return "\n".join(f"{k}: {v}" for k, v in lot.items())[:4000]
+
+@dp.message(Command("stats"))
+async def show_stats(m: Message):
+    await m.answer("Считаю, это может занять минуту…")
+    try:
+        await m.answer(await asyncio.to_thread(stats.report))
+    except Exception as e:
+        await m.answer(f"Не получилось: {e}")
+
+@dp.message(Command("ai"))
+async def test_ai(m: Message):
+    try:
+        await m.answer((await asyncio.to_thread(funpay_helper.check_ai))[:4000])
+    except Exception as e:
+        await m.answer(f"Не получилось: {e}")
 
 @dp.message(Command("save"))
 async def save(m: Message):
