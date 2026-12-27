@@ -1,7 +1,7 @@
 import os
 import psycopg
 
-DEFAULTS = {"ai": "1", "greeting": "0", "orders": "1", "review": "1", "login": "1", "knowledge": ""}
+DEFAULTS = {"ai": "1", "greeting": "0", "orders": "1", "review": "1", "login": "1", "knowledge": "", "prompt": ""}
 
 def db(sql, args=()):
     # prepare_threshold=None: совместимо с любым пулером Supabase

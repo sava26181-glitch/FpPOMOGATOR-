@@ -8,6 +8,7 @@ import asyncio, json, os
 import requests
 import webapp
 import stats
+import store
 from store import templates, save_template, delete_template, init
 from aiogram.types import MenuButtonWebApp, WebAppInfo
 from bs4 import BeautifulSoup
@@ -118,6 +119,16 @@ async def test_ai(m: Message):
 @dp.message(Command("funpay"))
 async def funpay_status(m: Message):
     await m.answer(await asyncio.to_thread(funpay_helper.diagnostics))
+
+@dp.message(Command("prompt"))
+async def set_prompt(m: Message):
+    text = m.text.partition(" ")[2] if " " in m.text.split("\n")[0] else m.text.partition("\n")[2]
+    text = text.strip()
+    if not text:
+        current = (await asyncio.to_thread(store.settings))["prompt"]
+        return await m.answer(f"Сейчас: {current or 'пусто'}\n\nЗадать: /prompt ваш текст\nОчистить: /prompt -"[:4000])
+    await asyncio.to_thread(store.set_setting, "prompt", "" if text == "-" else text)
+    await m.answer("Сохранено")
 
 @dp.message(Command("save"))
 async def save(m: Message):

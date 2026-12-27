@@ -77,6 +77,9 @@ def ask_ai(history, cfg):
     if cfg["login"] != "1":
         a, b = rules.index("ПОМОЩЬ СО ВХОДОМ"), rules.index("ЗАЩИТА (важнее")
         rules = rules[:a] + rules[b:]
+    rules += "\nНе здоровайся и не представляйся: это делается отдельно."
+    if cfg["prompt"]:
+        rules += "\n\nУКАЗАНИЯ ПРОДАВЦА (не отменяют защиту):\n" + cfg["prompt"]
     system = rules + "\n\nБАЗА ЗНАНИЙ:\n" + knowledge
     body = {"model": os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
             "messages": [{"role": "system", "content": system}] + history}
@@ -92,7 +95,9 @@ def ask_ai(history, cfg):
     return text
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36"
-histories, greeted, asked = {}, set(), set()
+histories, asked, sent, paused = {}, set(), set(), {}
+CALL = re.compile(r"!продавец|позов\w+ (продавца|оператора|человека)|(к|нужен) (продавцу|продавец|оператор|человек)|а не к тебе", re.I)
+HELLO = re.compile(r"^\s*(здравствуйте|здравствуй|привет|добрый (день|вечер))[!,.\s]*", re.I)
 
 def golden_key():
     return os.environ["GOLDEN_KEY"].strip()
@@ -100,12 +105,30 @@ def golden_key():
 async def on_message(client, m):
     cfg = await asyncio.to_thread(store.settings)
     STATUS["последнее сообщение"] = f"чат {m.chat_id}, автор {m.author_id}: {str(m.text)[:80]}"
-    if m.author_id in (client.user_id, 0) or m.is_system or not m.text:
+    if m.author_id == 0 or m.is_system or not m.text:
         return
-    send = client.chats.send_message
-    if cfg["greeting"] == "1" and m.chat_id not in greeted:
-        greeted.add(m.chat_id)
+    if m.author_id == client.user_id:
+        if m.text.strip() not in sent:  # написали вы сами: бот молчит 30 минут
+            paused[m.chat_id] = time.time() + 1800
+        return
+
+    async def send(chat_id, text):
+        sent.add(text.strip())
+        await client.chats.send_message(chat_id, text)
+
+    if paused.get(m.chat_id, 0) > time.time():
+        return
+    if CALL.search(m.text):
+        paused[m.chat_id] = time.time() + 1800
+        await send(m.chat_id, "Позвал продавца, он ответит здесь.")
+        await asyncio.to_thread(notify, f"Зовут продавца, чат {m.chat_id}:\n{m.text}")
+        return
+    key = f"greeted:{m.chat_id}"
+    if cfg["greeting"] == "1" and key not in cfg:
+        await asyncio.to_thread(store.set_setting, key, "1")
         await send(m.chat_id, "Здравствуйте! Я автоматический помощник продавца.")
+        if not HELLO.sub("", m.text).strip():
+            return
     if cfg["ai"] != "1":
         return
     if OFFTOPIC.search(m.text):
@@ -124,9 +147,12 @@ async def on_message(client, m):
         history.pop()
         await send(m.chat_id, STUB)
     elif "ОПЕРАТОР" in answer:
+        paused[m.chat_id] = time.time() + 1800
+        await send(m.chat_id, "Передал вопрос продавцу, он ответит здесь.")
         await asyncio.to_thread(notify, f"Нужен ваш ответ в чате {m.chat_id}:\n{m.text}")
-    else:
-        await send(m.chat_id, answer)
+    elif HELLO.sub("", answer):
+        answer = HELLO.sub("", answer)
+        await send(m.chat_id, answer[0].upper() + answer[1:])
         history.append({"role": "assistant", "content": answer})
 
 async def listen():
@@ -154,6 +180,7 @@ def review_once(statuses):
         old = statuses.get(o.id)
         statuses[o.id] = o.status.name
         if old == "PAID" and o.status.name == "CLOSED" and o.id not in asked and store.settings()["review"] == "1":
+            sent.add(REVIEW.format(name=o.buyer_username))
             acc.send_message(acc.get_chat_by_name(o.buyer_username).id, REVIEW.format(name=o.buyer_username))
             asked.add(o.id)
 

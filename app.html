@@ -13,6 +13,11 @@ label.sw input:before{content:"";display:block;width:20px;height:20px;border-rad
 label.sw input:checked{background:#fff}label.sw input:checked:before{background:#000;margin-left:18px}
 nav{position:fixed;left:12px;right:12px;bottom:12px;display:flex;padding:6px;backdrop-filter:blur(20px)}
 nav button{flex:1;background:none;padding:12px 2px;font-size:13px}nav .on{background:#333}.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+body{background:radial-gradient(circle at 85% 0,#3a3a3a,transparent 45%) fixed,radial-gradient(circle at 0 70%,#1f1f1f,transparent 50%) fixed,#000}
+h1{font-size:30px;letter-spacing:-.6px}
+.card,nav{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.04));border-top-color:rgba(255,255,255,.34);border-radius:28px;box-shadow:0 14px 30px rgba(0,0,0,.5)}
+input,textarea,select{border-radius:20px;padding:15px}.main{border-radius:22px;padding:16px}
+nav button{border-radius:24px;color:#999}nav .on{background:#fff;color:#000;font-weight:700}
 </style></head><body>
 <section id="lot"><h1>Новый лот</h1>
 Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button>
@@ -22,6 +27,7 @@ nav button{flex:1;background:none;padding:12px 2px;font-size:13px}nav .on{backgr
 <section id="tpl" hidden><h1>Описания</h1>Название<input id="tname" maxlength="40">Текст<textarea id="tbody"></textarea>
 <button class="main" id="tsave">Сохранить</button><div id="list"></div></section>
 <section id="set" hidden><h1>Настройки</h1><div class="card" id="toggles"></div>
+Ваши указания для DeepSeek<textarea id="prompt" placeholder="Например: отвечай коротко, на «ты»"></textarea><button class="main" id="psave">Сохранить указания</button>
 База знаний для DeepSeek<textarea id="know" style="min-height:220px"></textarea><button class="main" id="ksave">Сохранить базу</button></section>
 <section id="stat" hidden><h1>Статистика</h1><button class="main" id="refresh">Обновить</button>
 <div class="card" id="report" style="white-space:pre-wrap;padding:16px">Нажмите «Обновить»</div></section>
@@ -44,7 +50,7 @@ function show(s){
     const l=el('label',{className:'sw',textContent:t}),i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
     i.onchange=async()=>{try{await api('setting',{key:k,value:i.checked?'1':'0'})}catch(e){i.checked=!i.checked}};
     l.append(i);return l}));
-  $('know').value=s.settings.knowledge}
+  $('prompt').value=s.settings.prompt;$('know').value=s.settings.knowledge}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
   document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==b.dataset.t)});
@@ -66,5 +72,6 @@ $('tsave').onclick=async()=>{if(!$('tname').value.trim()||!$('tbody').value)retu
 $('ksave').onclick=async()=>{await api('setting',{key:'knowledge',value:$('know').value});say('Сохранено')};
 $('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;$('report').textContent='Считаю, это может занять минуту…';
   try{$('report').textContent=(await api('stats')).text}catch(e){$('report').textContent='Не получилось: '+e}finally{b.disabled=false}};
+$('psave').onclick=async()=>{await api('setting',{key:'prompt',value:$('prompt').value});say('Сохранено')};
 api('state').then(show);
 </script></body></html>
