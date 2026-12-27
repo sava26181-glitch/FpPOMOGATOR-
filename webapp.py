@@ -2,6 +2,7 @@
 import asyncio, hashlib, hmac, json, os, time
 from urllib.parse import parse_qsl
 from aiohttp import web
+import features
 import stats
 import store
 
@@ -29,6 +30,15 @@ async def start(load_form, create_lot):
         elif name == "fields":
             data, options = load_form(int(body["node"]))
             return {"fields": {k: options.get(k) for k in data if k.startswith("fields[")}}
+        elif name == "home":
+            return features.home()
+        elif name == "raise":
+            return {"lines": features.raise_lots()}
+        elif name == "reply":
+            features.reply(body["id"], body["text"][:1000])
+            return {"ok": True}
+        elif name == "block":
+            store.set_setting("blacklist", store.settings()["blacklist"] + f" {body['id']},")
         elif name == "stats":
             return {"text": stats.report()}
         elif name == "lot":

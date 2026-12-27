@@ -1,77 +1,51 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;font:16px system-ui,sans-serif;padding:16px 16px 100px}
-.card,nav,input,textarea,select{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);border-radius:18px;color:#fff;font:inherit}
-input,textarea,select{width:100%;padding:13px;margin:6px 0 12px}option{color:#000}textarea{min-height:110px}
-.card{padding:6px 16px;margin-bottom:12px}button{font:inherit;border:0;border-radius:14px;padding:12px 14px;background:#222;color:#fff}
-.main{width:100%;background:#fff;color:#000;font-weight:600;margin-bottom:10px}
-label.sw{display:flex;justify-content:space-between;padding:14px 0}
-label.sw input{appearance:none;width:46px;height:28px;margin:0;padding:3px;border-radius:14px;flex:none}
-label.sw input:before{content:"";display:block;width:20px;height:20px;border-radius:10px;background:#fff}
-label.sw input:checked{background:#fff}label.sw input:checked:before{background:#000;margin-left:18px}
-nav{position:fixed;left:12px;right:12px;bottom:12px;display:flex;padding:6px;backdrop-filter:blur(20px)}
-nav button{flex:1;background:none;padding:12px 2px;font-size:13px}nav .on{background:#333}.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-body{background:radial-gradient(circle at 85% 0,#3a3a3a,transparent 45%) fixed,radial-gradient(circle at 0 70%,#1f1f1f,transparent 50%) fixed,#000}
-h1{font-size:30px;letter-spacing:-.6px}
-.card,nav{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.04));border-top-color:rgba(255,255,255,.34);border-radius:28px;box-shadow:0 14px 30px rgba(0,0,0,.5)}
-input,textarea,select{border-radius:20px;padding:15px}.main{border-radius:22px;padding:16px}
-nav button{border-radius:24px;color:#999}nav .on{background:#fff;color:#000;font-weight:700}
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://telegram.org/js/telegram-web-app.js"></script><style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#3a3a3a,transparent 45%) fixed,radial-gradient(circle at 0 70%,#1f1f1f,transparent 50%) fixed,#000;color:#fff;font:15px system-ui,sans-serif;padding:22px 18px 110px}
+.g,nav{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.13);border-top-color:rgba(255,255,255,.34);border-radius:28px;box-shadow:0 14px 30px rgba(0,0,0,.5)}
+.g{padding:18px;margin-bottom:12px}h1{font-size:28px;margin:0 0 16px}.m{color:#a0a0a0;font-size:13px}.row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0}
+button{font:inherit;color:#fff;background:rgba(255,255,255,.1);border:0;border-radius:20px;padding:12px 16px}.main{width:100%;background:#fff;color:#000;font-weight:700;margin-bottom:12px}
+input,textarea,select{width:100%;font:inherit;color:#fff;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:15px;margin:6px 0 12px}option{color:#000}textarea{min-height:100px}
+.act{display:flex;gap:10px;margin-bottom:12px}.act button{flex:1;height:92px;border-radius:28px;font-size:12px}.act b{display:block;font-size:24px}
+#bars{display:flex;align-items:flex-end;gap:8px;height:80px}#bars i{flex:1;border-radius:8px;background:#444}#bars i:last-child{background:#fff}
+input[type=checkbox]{appearance:none;width:48px;height:28px;flex:none;margin:0;padding:3px;border-radius:14px}input[type=checkbox]:before{content:"";display:block;width:20px;height:20px;border-radius:10px;background:#fff}
+input[type=checkbox]:checked{background:#fff}input[type=checkbox]:checked:before{background:#000;margin-left:20px}
+nav{position:fixed;left:16px;right:16px;bottom:16px;display:flex;padding:7px;backdrop-filter:blur(24px)}nav button{flex:1;background:none;color:#999;padding:8px 0;font-size:11px}nav .on{background:#fff;color:#000}nav b{display:block;font-size:18px}
 </style></head><body>
-<section id="lot"><h1>Новый лот</h1>
-Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button>
-<div id="extra"></div>Название<input id="title">Описание<textarea id="desc"></textarea><div class="chips" id="chips"></div>
-Цена<input id="price" inputmode="decimal">Количество<input id="amount" inputmode="numeric">
-Товары для автовыдачи<textarea id="goods"></textarea><button class="main" id="create">Создать лот</button></section>
-<section id="tpl" hidden><h1>Описания</h1>Название<input id="tname" maxlength="40">Текст<textarea id="tbody"></textarea>
-<button class="main" id="tsave">Сохранить</button><div id="list"></div></section>
-<section id="set" hidden><h1>Настройки</h1><div class="card" id="toggles"></div>
-Ваши указания для DeepSeek<textarea id="prompt" placeholder="Например: отвечай коротко, на «ты»"></textarea><button class="main" id="psave">Сохранить указания</button>
-База знаний для DeepSeek<textarea id="know" style="min-height:220px"></textarea><button class="main" id="ksave">Сохранить базу</button></section>
-<section id="stat" hidden><h1>Статистика</h1><button class="main" id="refresh">Обновить</button>
-<div class="card" id="report" style="white-space:pre-wrap;padding:16px">Нажмите «Обновить»</div></section>
-<nav><button data-t="lot" class="on">Лот</button><button data-t="tpl">Описания</button><button data-t="stat">Статистика</button><button data-t="set">Настройки</button></nav>
+<section id="home"><div class="row"><div><div class="m">FpPOMOGATOR</div><h1 id="hi">Привет</h1></div><button id="online">…</button></div>
+<div class="g"><div class="m">Баланс</div><div id="balance" style="font-size:44px;font-weight:800">…</div><div class="m">Закрытые заказы за 7 дней (с момента установки)</div><div id="bars"></div></div>
+<div class="act"><button data-go="lot"><b>＋</b>Новый лот</button><button id="up"><b>↑</b>Поднять</button><button data-go="chats"><b>✉</b>Ответить</button></div><div class="g" id="events"></div></section>
+<section id="lot" hidden><h1>Новый лот</h1>Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button><div id="extra"></div>
+Название<input id="title">Описание<textarea id="desc"></textarea><div id="chips"></div><button id="keep">＋ Сохранить описание</button><br><br>Цена<input id="price" inputmode="decimal">Количество<input id="amount" inputmode="numeric">Товары для автовыдачи<textarea id="goods"></textarea><button class="main" id="create">Создать лот</button></section>
+<section id="chats" hidden><h1>Чаты</h1><div id="list"></div></section>
+<section id="set" hidden><h1>Настройки</h1><div class="g" id="toggles"></div>Разделы для автоподнятия (номера через запятую)<input data-s="raise_nodes">Ваши указания для DeepSeek<textarea data-s="prompt"></textarea>База знаний<textarea data-s="knowledge" style="min-height:180px"></textarea><button class="main" id="save">Сохранить</button></section>
+<nav><button data-go="home" class="on"><b>⌂</b>Главная</button><button data-go="lot"><b>＋</b>Лот</button><button data-go="chats"><b>✉</b>Чаты</button><button data-go="set"><b>⚙</b>Настройки</button></nav>
 <script>
 const tg=Telegram.WebApp,$=id=>document.getElementById(id);tg.ready();tg.expand();
 const say=t=>tg.showAlert?tg.showAlert(String(t).slice(0,250)):alert(t);
-async function api(name,body={}){
-  const r=await fetch('/api/'+name,{method:'POST',headers:{'X-Init-Data':tg.initData},body:JSON.stringify(body)});
-  const j=await r.json();if(j.error){say(j.error);throw j.error}return j}
-const el=(tag,props={})=>Object.assign(document.createElement(tag),props);
+async function api(n,body={}){const r=await fetch('/api/'+n,{method:'POST',headers:{'X-Init-Data':tg.initData},body:JSON.stringify(body)});const j=await r.json();if(j.error){say(j.error);throw j.error}return j}
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
 function show(s){
   $('chips').replaceChildren(...Object.entries(s.templates).map(([n,b])=>el('button',{textContent:n,onclick:()=>$('desc').value=b})));
-  $('list').replaceChildren(...Object.entries(s.templates).map(([n,b])=>{
-    const c=el('div',{className:'card'});c.append(el('p',{textContent:n}),
-      el('button',{textContent:'Изменить',onclick:()=>{$('tname').value=n;$('tbody').value=b;scrollTo(0,0)}}),' ',
-      el('button',{textContent:'Удалить',onclick:async()=>show(await api('delete',{name:n}))}));return c}));
-  const names={ai:'Автоответы DeepSeek',greeting:'Приветствие',orders:'Уведомления о заказах',review:'Просьба об отзыве',login:'Помощь со входом'};
-  $('toggles').replaceChildren(...Object.entries(names).map(([k,t])=>{
-    const l=el('label',{className:'sw',textContent:t}),i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
-    i.onchange=async()=>{try{await api('setting',{key:k,value:i.checked?'1':'0'})}catch(e){i.checked=!i.checked}};
-    l.append(i);return l}));
-  $('prompt').value=s.settings.prompt;$('know').value=s.settings.knowledge}
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
-  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
-  document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==b.dataset.t)});
-$('load').onclick=async()=>{
-  const {fields}=await api('fields',{node:$('node').value});
-  $('extra').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).flatMap(([k,o])=>{
-    const i=el(o?'select':'input');i.dataset.k=k;if(o)i.append(...o.map(v=>el('option',{value:v,textContent:v})));
-    return [k.slice(7,-1),i]}))};
-$('create').onclick=()=>{
-  const lot={'раздел':$('node').value,'название':$('title').value,'описание':$('desc').value,'цена':$('price').value,
-    'количество':$('amount').value,'товары':$('goods').value};
-  document.querySelectorAll('[data-k]').forEach(i=>lot[i.dataset.k]=i.value);
-  if(!lot['раздел']||!lot['название']||!lot['цена'])return say('Заполните раздел, название и цену');
-  tg.showConfirm('Создать лот «'+lot['название']+'» за '+lot['цена']+'?',async ok=>{
-    if(!ok)return;$('create').disabled=true;
-    try{await api('lot',lot);say('Запрос принят. Проверьте лот на FunPay.')}finally{$('create').disabled=false}})};
-$('tsave').onclick=async()=>{if(!$('tname').value.trim()||!$('tbody').value)return say('Заполните оба поля');
-  show(await api('template',{name:$('tname').value,body:$('tbody').value}));$('tname').value=$('tbody').value=''};
-$('ksave').onclick=async()=>{await api('setting',{key:'knowledge',value:$('know').value});say('Сохранено')};
-$('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;$('report').textContent='Считаю, это может занять минуту…';
-  try{$('report').textContent=(await api('stats')).text}catch(e){$('report').textContent='Не получилось: '+e}finally{b.disabled=false}};
-$('psave').onclick=async()=>{await api('setting',{key:'prompt',value:$('prompt').value});say('Сохранено')};
-api('state').then(show);
+  const names={ai:'Автоответы DeepSeek',login:'Помощь с почтой и Epic',greeting:'Приветствие',orders:'Уведомления о заказах',review:'Просьба об отзыве',raise:'Автоподнятие лотов',report:'Отчёт в 21:00'};
+  $('toggles').replaceChildren(...Object.entries(names).map(([k,t])=>{const i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
+    i.onchange=()=>api('setting',{key:k,value:i.checked?'1':'0'}).catch(()=>i.checked=!i.checked);return el('label',{className:'row'},t,i)}));
+  document.querySelectorAll('[data-s]').forEach(i=>i.value=s.settings[i.dataset.s])}
+async function home(){const h=await api('home');$('hi').textContent='Привет, '+(h.online?h.name:'продавец');$('online').textContent=h.online?'● Онлайн':'○ Нет связи';
+  $('balance').textContent=h.balance===null?'—':h.balance+' ₽';const max=Math.max(1,...h.bars);
+  $('bars').replaceChildren(...h.bars.map(v=>{const i=el('i');i.style.height=Math.max(6,v/max*80)+'px';return i}));
+  $('events').replaceChildren(...(h.events.length?h.events:['Пока событий нет']).map(t=>el('div',{className:'row',textContent:t})));
+  $('list').replaceChildren(...(h.chats.length?h.chats.map(c=>{const i=el('input',{placeholder:'Ответить'});
+    return el('div',{className:'g'},el('b',{textContent:c.name}),el('div',{className:'m',textContent:c.text}),i,
+      el('button',{textContent:'Отправить',onclick:async()=>{if(!i.value.trim())return;await api('reply',{id:c.id,text:i.value});i.value='';say('Отправлено')}}),' ',
+      el('button',{textContent:'В чёрный список',onclick:()=>tg.showConfirm('Бот перестанет отвечать этому покупателю. Продолжить?',ok=>ok&&api('block',{id:c.id}))}))}):[el('div',{className:'g',textContent:'Сообщений после запуска ещё не было'})]))}
+document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const t=b.dataset.go;document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==t);
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===t));if(t==='home'||t==='chats')home()});
+$('up').onclick=async()=>say((await api('raise')).lines.join('\n'));
+$('load').onclick=async()=>{const {fields}=await api('fields',{node:$('node').value});$('extra').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).flatMap(([k,o])=>{const i=el(o?'select':'input');i.dataset.k=k;if(o)i.append(...o.map(v=>el('option',{value:v,textContent:v})));return [k.slice(7,-1),i]}))};
+$('keep').onclick=async()=>{const n=$('title').value.trim();if(!n||!$('desc').value)return say('Заполните название и описание');show(await api('template',{name:n,body:$('desc').value}))};
+$('create').onclick=()=>{const lot={'раздел':$('node').value,'название':$('title').value,'описание':$('desc').value,'цена':$('price').value,'количество':$('amount').value,'товары':$('goods').value};
+  document.querySelectorAll('[data-k]').forEach(i=>lot[i.dataset.k]=i.value);if(!lot['раздел']||!lot['название']||!lot['цена'])return say('Заполните раздел, название и цену');
+  tg.showConfirm('Создать лот за '+lot['цена']+'?',async ok=>{if(!ok)return;$('create').disabled=true;try{await api('lot',lot);say('Отправлено. Проверьте лот на FunPay.')}finally{$('create').disabled=false}})};
+$('save').onclick=async()=>{for(const i of document.querySelectorAll('[data-s]'))await api('setting',{key:i.dataset.s,value:i.value});say('Сохранено')};
+api('state').then(show);home();
 </script></body></html>

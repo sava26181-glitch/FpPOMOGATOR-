@@ -68,5 +68,7 @@ class Account:
             status = "REFUNDED" if "warning" in classes else "PAID" if "info" in classes else "CLOSED"
             result.append(NS(id=item.select_one(".tc-order").text.strip().lstrip("#"),
                              buyer_username=item.select_one(".media-user-name").text.strip(),
-                             status=enums.OrderStatuses[status]))
+                             status=enums.OrderStatuses[status],
+                             price=float("".join(c for c in getattr(item.select_one(".tc-price"), "text", "0")
+                                                 if c.isdigit() or c == ".") or 0)))
         return result

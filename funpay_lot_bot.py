@@ -8,6 +8,7 @@ import asyncio, json, os
 import requests
 import webapp
 import stats
+import autobuy
 import store
 from store import templates, save_template, delete_template, init
 from aiogram.types import MenuButtonWebApp, WebAppInfo
@@ -130,6 +131,8 @@ async def set_prompt(m: Message):
     await asyncio.to_thread(store.set_setting, "prompt", "" if text == "-" else text)
     await m.answer("Сохранено")
 
+autobuy.setup(dp, create_lot)
+
 @dp.message(Command("save"))
 async def save(m: Message):
     head, _, body = m.text.partition("\n")
@@ -216,6 +219,7 @@ async def main():
         await bot.set_chat_menu_button(chat_id=OWNER, menu_button=MenuButtonWebApp(
             text="Панель", web_app=WebAppInfo(url=url)))
     funpay_helper.start()
+    auto = asyncio.create_task(autobuy.auto_loop(lambda t: bot.send_message(OWNER, t[:4000]), create_lot))
     await dp.start_polling(bot)
 
 if __name__ == "__main__":

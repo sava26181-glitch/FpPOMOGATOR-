@@ -2,6 +2,7 @@
 import asyncio, logging, os, re, time
 import requests
 import store
+import features
 from funpay import FunPayClient, NewMessageEvent, NewOrderEvent, Runner
 from funpay_chat import Account
 
@@ -15,6 +16,10 @@ RULES = """Ты помощник продавца на FunPay. Отвечай к
 ПОМОЩЬ СО ВХОДОМ (пароль, почта, коды) разрешена:
 - Давай по одному простому шагу и только официальные способы: кнопка «Забыли пароль?»,
   проверка папки «Спам», проверка раскладки и Caps Lock, поддержка самого сервиса.
+- Официальные страницы: Google accounts.google.com/signin/recovery, Mail.ru account.mail.ru/recovery,
+  Яндекс passport.yandex.ru, Outlook account.live.com/password/reset, Rambler id.rambler.ru,
+  Epic Games epicgames.com (кнопка «Забыли пароль?», почта меняется в настройках аккаунта).
+  Другие домены: поддержка этой почты.
 - Никогда не проси пароли и коды из SMS или писем. Не помогай входить в чужие аккаунты
   и обходить защиту.
 - Если проблема с купленным у продавца товаром или шаги не помогли, ответь: ОПЕРАТОР
@@ -49,6 +54,12 @@ def diagnostics():
     return "\n".join(lines + ["", "Ошибки:"] + (ERRORS or ["нет"]))[:4000]
 
 def notify(text):
+    features.event(text.replace("\n", " "))
+    if os.getenv("PUSHCUT_URL"):
+        try:
+            requests.post(os.environ["PUSHCUT_URL"], json={"title": "FunPay", "text": text[:500]}, timeout=10)
+        except requests.RequestException:
+            logging.warning("Pushcut недоступен")
     requests.post(f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage",
                   json={"chat_id": os.environ["OWNER_ID"], "text": text[:4000]}, timeout=20)
 
@@ -112,6 +123,11 @@ async def on_message(client, m):
             paused[m.chat_id] = time.time() + 1800
         return
 
+    features.CHATS.pop(m.chat_id, None)
+    features.CHATS[m.chat_id] = {"name": str(getattr(m, "author", None) or f"Чат {m.chat_id}"), "text": m.text[:200]}
+    if f" {m.chat_id}," in cfg["blacklist"]:
+        return
+
     async def send(chat_id, text):
         sent.add(text.strip())
         await client.chats.send_message(chat_id, text)
@@ -129,13 +145,13 @@ async def on_message(client, m):
         await send(m.chat_id, "Здравствуйте! Я автоматический помощник продавца.")
         if not HELLO.sub("", m.text).strip():
             return
-    if cfg["ai"] != "1":
+    if cfg["ai"] != "1" or not features.allowed(m.chat_id):
         return
     if OFFTOPIC.search(m.text):
         await send(m.chat_id, STUB)
         return
     history = histories.setdefault(m.chat_id, [])
-    history.append({"role": "user", "content": m.text})
+    history.append({"role": "user", "content": features.clean(m.text)})
     del history[:-10]
     try:
         answer = await asyncio.to_thread(ask_ai, history, cfg)
@@ -143,7 +159,7 @@ async def on_message(client, m):
         history.pop()
         await asyncio.to_thread(notify, f"ИИ не смог ответить: {e}\nСообщение: {m.text}")
         return
-    if "СТОП" in answer or "```" in answer or len(answer) > 700:
+    if features.unsafe(answer) or "СТОП" in answer or "```" in answer or len(answer) > 700:
         history.pop()
         await send(m.chat_id, STUB)
     elif "ОПЕРАТОР" in answer:
@@ -183,6 +199,8 @@ def review_once(statuses):
             sent.add(REVIEW.format(name=o.buyer_username))
             acc.send_message(acc.get_chat_by_name(o.buyer_username).id, REVIEW.format(name=o.buyer_username))
             asked.add(o.id)
+        if old == "PAID" and o.status.name == "CLOSED":
+            features.add_sale(o.price)
 
 async def watch_reviews():
     statuses = {}
@@ -205,4 +223,4 @@ tasks = []
 
 def start():
     loop = asyncio.get_running_loop()
-    tasks.extend([loop.create_task(run_forever()), loop.create_task(watch_reviews())])
+    tasks.extend([loop.create_task(run_forever()), loop.create_task(watch_reviews()), loop.create_task(features.loop())])
