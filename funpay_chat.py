@@ -1,5 +1,5 @@
-"""Чат и заказы FunPay без сторонних библиотек (замена FunPayAPI в помощнике)."""
-import json, logging, time
+"""Статусы заказов FunPay и сообщение с просьбой об отзыве."""
+import json
 from enum import Enum
 from types import SimpleNamespace as NS
 import requests
@@ -70,43 +70,3 @@ class Account:
                              buyer_username=item.select_one(".media-user-name").text.strip(),
                              status=enums.OrderStatuses[status]))
         return result
-
-class Runner:
-    def __init__(self, account):
-        self.acc = account
-
-    def listen(self, requests_delay=5):
-        acc = self.acc
-        seen = {chat_id: last for chat_id, _, last in acc.contacts()}
-        statuses = {o.id: o.status for o in acc.orders()}
-        started_at = max(seen.values(), default=0)
-        ticks = 0
-        while True:
-            time.sleep(requests_delay)
-            try:
-                events = []
-                for chat_id, name, last in acc.contacts():
-                    before = seen.get(chat_id, started_at)
-                    if last <= before:
-                        continue
-                    for m in acc.history(chat_id):
-                        if m["id"] <= before:
-                            continue
-                        text = BeautifulSoup(m["html"], "html.parser").select_one(".chat-msg-text")
-                        events.append(NS(type=enums.EventTypes.NEW_MESSAGE, message=NS(
-                            chat_id=chat_id, chat_name=name, author_id=int(m["author"]),
-                            text=text.get_text("\n").strip() if text else None)))
-                    seen[chat_id] = last
-                ticks += 1
-                if ticks % 6 == 0:  # заказы примерно раз в 30 секунд
-                    for o in acc.orders():
-                        old = statuses.get(o.id)
-                        if old is None:
-                            events.append(NS(type=enums.EventTypes.NEW_ORDER, order=o))
-                        elif old != o.status:
-                            events.append(NS(type=enums.EventTypes.ORDER_STATUS_CHANGED, order=o))
-                        statuses[o.id] = o.status
-            except Exception as e:
-                logging.warning("Не удалось получить события FunPay: %r", e)
-                continue
-            yield from events
