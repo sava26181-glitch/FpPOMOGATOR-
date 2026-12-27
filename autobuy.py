@@ -16,11 +16,14 @@ def cfg():
     return {**DEFAULT, **json.loads(store.settings().get("autobuy", "{}"))}
 
 def lzt(method, path, **kw):
-    r = requests.request(method, API + path, timeout=90,
+    r = requests.request(method, kw.pop("base", API) + path, timeout=90,
                          headers={"Authorization": "Bearer " + "".join(os.environ["LZT_TOKEN"].split())}, **kw)
-    data = r.json()
+    try:
+        data = r.json()
+    except ValueError:
+        raise RuntimeError(f"{method} {r.url.split('?')[0]}: ответ {r.status_code}, не JSON")
     if not r.ok or data.get("errors"):
-        raise RuntimeError(str(data.get("errors") or r.status_code)[:300])
+        raise RuntimeError(f"{method} {r.url.split('?')[0]} ({r.status_code}): {data.get('errors')}"[:400])
     return data
 
 WANTED = {"pickaxe[]": "Leviathan Axe", "dance[]": "Take the L"}
@@ -34,9 +37,22 @@ def cosmetic(name):
         _ids[name] = r.json()["data"]["id"].lower()
     return _ids[name]
 
+def search(params):
+    """Пробует известные адреса поиска: при 404 берёт следующий."""
+    errors = []
+    for base in (API, "https://api.lzt.market"):
+        for path in ("/fortnite", "/epicgames"):
+            try:
+                return lzt("GET", path, base=base, params=params)
+            except (RuntimeError, requests.RequestException) as e:
+                errors.append(str(e))
+                if "(404)" not in str(e) and not isinstance(e, requests.RequestException):
+                    raise
+    raise RuntimeError("\n".join(errors))
+
 def find():
     c = cfg()
-    items = lzt("GET", "/fortnite", params={"pmax": c["max"], "smin": c["skins"], "currency": "rub",
+    items = search({"pmax": c["max"], "smin": c["skins"], "currency": "rub",
                                             "origin[]": ORIGINS, "order_by": "price_to_up",
                                             "change_email": "yes", "daybreak": 20,
                                             **{k: [cosmetic(v)] for k, v in WANTED.items()}}).get("items", [])
