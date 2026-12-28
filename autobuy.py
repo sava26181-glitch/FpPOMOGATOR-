@@ -408,14 +408,6 @@ DESCRIPTION_EN = """🎮 Welcome to the Fortnite account shop! 💎
 
 Here you will find accounts with cool skins at friendly prices! 🛒
 
-✨ Why choose me?
-
-🛡️ Account warranty according to the deal terms.
-⚡ Fast delivery after payment.
-📩 Accounts come with a linked email.
-🤝 Support and help after purchase.
-⭐ Reviews from happy buyers.
-
 📦 How does buying work?
 
 🛍️ Choose an account.
