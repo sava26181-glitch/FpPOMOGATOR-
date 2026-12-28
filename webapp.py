@@ -54,7 +54,7 @@ def lzt_save(body):
         elif kind is str:
             f[key] = str(value).strip()
     if "extra" in body:
-        f["extra"] = {k: str(v) for k, v in body["extra"].items() if k.startswith("fields[") and v}
+        f["extra"] = {k: str(v) for k, v in body["extra"].items() if (k.startswith("fields[") or k == "server_id") and v}
     autobuy.save("lzt_filters", f)
     if "auto" in body:
         autobuy.save("lzt_auto", bool(body["auto"]))

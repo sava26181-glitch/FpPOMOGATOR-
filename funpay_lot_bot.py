@@ -186,6 +186,11 @@ async def fields(m: Message):
         return await m.answer(f"Ошибка: {e}\nПример: /fields 123")
     lines = [f"{n}: {' | '.join(options[n]) if n in options else ''}"
              for n in data if n.startswith("fields[")]
+    if "server_id" in options:
+        page = await asyncio.to_thread(get_page, f"/lots/offerEdit?node={int(node)}")
+        lines.insert(0, "server_id: " + " | ".join(
+            f"{o['value']} = {o.text.strip()}"
+            for o in page.select("select[name=server_id] option") if o.get("value")))
     await m.answer(("\n".join(lines) or "Дополнительных полей нет")[:4000])
 
 @dp.message(F.text)
