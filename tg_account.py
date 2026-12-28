@@ -5,6 +5,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
+import cryptopay
 import store
 
 login = {}    # незавершённый вход
@@ -70,6 +71,21 @@ async def tglogin(m: Message):
         inline_keyboard=[[InlineKeyboardButton(text="Войти по номеру", web_app=WebAppInfo(url=url))]]))
 
 
+def web_button(message):
+    """Адрес мини-приложения с кнопки оплаты или пустая строка."""
+    for row in (message.buttons or []):
+        for b in row:
+            raw = getattr(b, "button", None)
+            if "WebView" in type(raw).__name__:
+                return raw.url
+    return ""
+
+
+async def pinreset(m: Message):
+    await asyncio.to_thread(cryptopay.reset)
+    await m.answer("Блокировка автооплаты снята")
+
+
 async def pay(m: Message, command: CommandObject):
     found = INVOICE.match((command.args or "").strip())
     if not found:
@@ -81,13 +97,27 @@ async def pay(m: Message, command: CommandObject):
                 async with client.conversation("CryptoBot", timeout=30) as conv:
                     await conv.send_message(f"/start {found[1]}")
                     reply = await conv.get_response()
+                url = web_button(reply)
+                if url and cryptopay.pin():
+                    await m.answer("Плачу счёт…")
+                    try:
+                        return await m.answer((await cryptopay.pay(client, reply, url))[:4000], parse_mode=None)
+                    except ValueError as e:
+                        return await m.answer(f"Не оплатил: {e}\n\n{reply.raw_text}"[:4000], parse_mode=None)
             finally:
                 await client.disconnect()
         except Exception as e:
-            return await m.answer(f"Не открыл счёт: {e}"[:4000])
+            return await m.answer(f"Не открыл счёт: {type(e).__name__}. Проверьте Crypto Bot."[:4000])
         buttons = [b.text for row in (reply.buttons or []) for b in row]
         pending.clear()
         pending.update(id=reply.id, buttons=buttons)
+        # Без CRYPTOBOT_PIN код-пароль вводит владелец
+        if url:
+            pending.clear()
+            return await m.answer(f"{reply.raw_text}\n\nОплату подтверждает код-пароль Crypto Bot. "
+                                  "Добавьте CRYPTOBOT_PIN или подтвердите сами."[:4000], parse_mode=None,
+                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                      text="Открыть счёт", url=f"https://t.me/CryptoBot?start={found[1]}")]]))
     await m.answer((reply.raw_text + "\n\nКнопки:\n" + "\n".join(f"{i}: {t}" for i, t in enumerate(buttons))
                     + "\n\nПроверьте сумму. Нажать кнопку: /press номер")[:4000], parse_mode=None)
 
@@ -130,5 +160,5 @@ async def tgout(m: Message):
 
 
 def setup(dp, mine):
-    for handler, name in ((tglogin, "tglogin"), (pay, "pay"), (press, "press"), (tgout, "tgout")):
+    for handler, name in ((tglogin, "tglogin"), (pay, "pay"), (press, "press"), (tgout, "tgout"), (pinreset, "pinreset")):
         dp.message.register(handler, Command(name), mine, F.chat.type == "private")
