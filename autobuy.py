@@ -1,5 +1,6 @@
 """LZT Market: поиск, покупка Fortnite-аккаунтов и лот на FunPay."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import base64
 import io
 import json
@@ -544,26 +545,48 @@ def letter_code(letters):
     return None
 
 
+def lzt_get(base, path, params=None):
+    r = requests.get(base + path, params=params, timeout=100, headers={
+        "Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}", "Accept": "application/json"})
+    data = r.json()
+    if not r.ok or data.get("errors"):
+        raise RuntimeError(f"{r.status_code}: {data.get('errors')}")
+    return data
+
+
 def email_code(item_id):
-    try:
-        data = api("GET", f"/{item_id}/email-code").get("codeData") or {}
-        if data.get("code") and time.time() - float(data.get("date") or 0) < 900:
-            return data["code"]
-        error = None
-    except Exception as e:
-        error = e
-    # запасной путь: читаем письма ящика этого аккаунта
+    """Спрашивает код и письма сразу на обоих адресах LZT: побеждает первый ответ с кодом."""
     deal = next((d for d in load("lzt_deals", []) if str(d["id"]) == str(item_id)), {})
     parts = deal.get("secret", "").rsplit(":", 2)
+
+    def from_item(base):
+        data = lzt_get(base, f"/{item_id}/email-code").get("codeData") or {}
+        fresh = time.time() - float(data.get("date") or 0) < 900
+        return data.get("code") if fresh else None
+
+    def from_letters(base):
+        res = lzt_get(base, "/letters2", {"email": parts[1], "password": parts[2], "limit": 10})
+        return letter_code(res.get("letters") or [])
+
+    sources = [from_item]
     if len(parts) == 3 and "@" in parts[1]:
-        try:
-            res = api("GET", "/letters2", params={"email": parts[1], "password": parts[2], "limit": 10})
-        except Exception as e:
-            raise RuntimeError(str(e).replace(parts[2], "***").split("?")[0][:300]) from None
-        code = letter_code(res.get("letters") or [])
-        if code:
-            return code
-    if error:
+        sources.append(from_letters)
+    pool = ThreadPoolExecutor(4)
+    jobs = [pool.submit(source, base) for source in sources for base in BASES]
+    answered, error = False, None
+    try:
+        for job in as_completed(jobs):
+            try:
+                code = job.result()
+                answered = True
+                if code:
+                    return code
+            except Exception as e:
+                # без текста запроса: в нём пароль почты
+                error = RuntimeError(f"LZT не ответил: {type(e).__name__}")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not answered and error:
         raise error
     return None
 
@@ -572,9 +595,9 @@ _code_busy = set()  # чаты, где код уже ищется
 
 
 async def wait_code(item_id):
-    """Несколько попыток: письмо Epic приходит не сразу, а LZT иногда не отвечает."""
+    """Ищет код до 15 минут: письмо приходит не сразу, а LZT иногда тормозит."""
     started, error = time.time(), None
-    for attempt in range(5):
+    while True:
         try:
             code = await asyncio.to_thread(email_code, item_id)
             error = None
@@ -583,10 +606,9 @@ async def wait_code(item_id):
         except Exception as e:
             log.warning("код %s: %s", item_id, e)
             error = e
-        if attempt == 4 or time.time() - started > 240:
-            break
-        await asyncio.sleep(20)
-    return None, error
+        if time.time() - started > 900:
+            return None, error
+        await asyncio.sleep(10)
 
 
 async def buyer_code(chat_id, text, reply):
@@ -614,7 +636,7 @@ async def buyer_code(chat_id, text, reply):
             await _send(f"Покупатель по {d['id']} исчерпал 5 кодов")
             await reply(chat_id, "Лимит кодов исчерпан, продавец ответит здесь.")
             return True
-        await reply(chat_id, "Ищу код в письмах, это может занять несколько минут.")
+        await reply(chat_id, "Ищу код в письмах, это может занять до 15 минут, пришлю сам.")
         code, error = await wait_code(d["id"])
         if code:
             await reply(chat_id, f"Ваш код: {code}")
@@ -627,7 +649,8 @@ async def buyer_code(chat_id, text, reply):
         log.exception("code")
         await _send(f"Не смог выдать код в чате {chat_id}: {e}"[:4000])
         try:  # чтобы покупатель не ждал молча
-            await reply(chat_id, "Не получилось получить код. Напишите !код ещё раз через пару минут.")
+            await reply(chat_id, "Не получилось получить код автоматически. Код также можно посмотреть в почте аккаунта "
+                        "(почта и пароль в данных заказа) или напишите !код ещё раз позже.")
         except Exception:
             log.exception("code reply")
     finally:
