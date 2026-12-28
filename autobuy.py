@@ -182,12 +182,19 @@ def collages(item_id):
     """Ваши коллажи из checker.py, сжатые в JPEG."""
     with tempfile.TemporaryDirectory() as tmp:
         result = []
-        for path in checker.run(f"https://lzt.market/{item_id}/", tmp):
+        paths = checker.run(f"https://lzt.market/{item_id}/", tmp)
+        for path in paths:
             picture = Image.open(Path(path)).convert("RGB")
             picture.thumbnail((2000, 4000))
             buf = io.BytesIO()
             picture.save(buf, "JPEG", quality=85)
             result.append(buf.getvalue())
+        if "pickaxes" not in {Path(p).stem for p in paths}:
+            try:  # своего коллажа кирок нет: берём картинку LZT
+                data = api("GET", f"/{item_id}/image", retry=False, params={"type": "pickaxes"})
+                result.append(base64.b64decode(data["base64"].split(",")[-1]))
+            except Exception:
+                log.warning("нет кирок для %s", item_id, exc_info=True)
         return result
 
 
@@ -356,6 +363,8 @@ async def buy(item_id):
             or item.get("epicgames_fortnite_skin_count", "?"),
             "items": ", ".join(f["pickaxes"] + f["dances"]),
             "secret": secret, "listed": False, "sold": False,
+            # поиск LZT уже отфильтрован по f["email"]; без смены пишем только если почту выдали
+            "mail": "change" if f["email"] == "yes" else "full" if bought.get("emailLoginData") else "",
         }
         save("lzt_deals", load("lzt_deals", [])[-99:] + [record])
         await _send(f"Куплен {item_id} за {price:.0f} ₽\n{secret}")
@@ -370,26 +379,114 @@ def update_deal(item_id, **changes):
     save("lzt_deals", deals)
 
 
+DESCRIPTION_RU = """🎮 Добро пожаловать в магазин аккаунтов Fortnite! 💎
+
+Здесь ты найдёшь аккаунты с крутыми скинами по приятным ценам! 🛒
+
+✨ Почему выбирают меня?
+
+🛡️ Гарантия на аккаунты согласно условиям сделки.
+⚡ Быстрая выдача после оплаты.
+📩 Аккаунты с привязанной почтой.
+🤝 Поддержка и помощь после покупки.
+⭐ Отзывы довольных покупателей.
+
+📦 Как проходит покупка?
+
+🛍️ Выбираешь аккаунт.
+💳 Оплачиваешь заказ.
+🔑 Получаешь данные для входа.
+✅ Проверяешь аккаунт.
+
+⚠️ Важные правила:
+
+🎥 Обязательно записывай видео с момента оплаты до входа в аккаунт! Это поможет при решении спорных ситуаций.
+🔍 Проверяй аккаунт сразу после получения.
+🧾 Сохраняй чек и переписку.
+🔐 Не передавай данные третьим лицам.
+📌 Учитывай правила Epic Games — передача аккаунтов может нарушать условия сервиса.
+
+⏳ Не отвечаю сразу? Немного подожди — я обязательно вернусь!
+
+🏆 Спасибо за доверие! Приятной игры в Fortnite! 🎯
+
+🔑 Формат данных: логин:пароль:почта:пароль почты. Нужен код с почты: напиши в чат !код"""
+
+DESCRIPTION_EN = """🎮 Welcome to the Fortnite account shop! 💎
+
+Here you will find accounts with cool skins at friendly prices! 🛒
+
+✨ Why choose me?
+
+🛡️ Account warranty according to the deal terms.
+⚡ Fast delivery after payment.
+📩 Accounts come with a linked email.
+🤝 Support and help after purchase.
+⭐ Reviews from happy buyers.
+
+📦 How does buying work?
+
+🛍️ Choose an account.
+💳 Pay for the order.
+🔑 Receive the login details.
+✅ Check the account.
+
+⚠️ Important rules:
+
+🎥 Be sure to record a video from payment until you log in! It helps to resolve disputes.
+🔍 Check the account right after you receive it.
+🧾 Keep the receipt and the chat.
+🔐 Do not share the details with anyone.
+📌 Mind the Epic Games rules: transferring accounts may break the terms of service.
+
+⏳ No instant reply? Please wait a little, I will be back!
+
+🏆 Thank you for your trust! Enjoy Fortnite! 🎯
+
+🔑 Data format: login:password:email:email password. Need an email code? Send !code in chat."""
+
+
+EMOJI = ["☂️", "🔥", "💎", "⭐", "👑", "⚡", "🎯", "🚀", "🍀", "🎮"]
+
+
+def emoji(tag):
+    """Свой значок у каждого лота: по очереди по номеру метки."""
+    return EMOJI[int(re.sub(r"\D", "", tag) or 0) % len(EMOJI)]
+
+
+MAIL = {"change": ("СМЕНА ПОЧТЫ", "EMAIL CHANGE"), "full": ("ФУЛЛ ПОЧТА", "FULL EMAIL")}
+PHRASES = [("ТОП АККАУНТ", "TOP ACCOUNT"), ("ОТЛИЧНЫЙ ВЫБОР", "GREAT CHOICE"),
+           ("ХОРОШИЙ СТАРТ", "GREAT START")]
+
+
+def title(d, names, tag, lang=0):
+    """Значок, фраза для небольших аккаунтов, редкое, почта, значок и метка."""
+    red = {row.split("|")[0] for row in checker.TOP}
+    groups = (checker.ESPORT_LABEL, "ESPORTS SKINS")
+    labels = [n for n in names if n in groups]
+    top = [n for n in names if n in red]
+    gold = [n for n in names if n not in red and n not in labels]
+    names = gold[:3] + labels + top[:1] + gold[3:] + top[1:]
+    skins = str(d.get("skins", ""))
+    chosen = []
+    if not names or (skins.isdigit() and int(skins) < 20):
+        chosen.append(PHRASES[int(re.sub(r"\D", "", tag) or 0) % len(PHRASES)][lang])
+    mail = [MAIL[d["mail"]][lang]] if d.get("mail") in MAIL else []
+    for name in names:
+        if len(", ".join(chosen + [name.upper()] + mail)) <= 70:
+            chosen.append(name.upper())
+    return f"{emoji(tag)}{', '.join(chosen + mail)}{emoji(tag)} {tag}"
+
+
 def lot_data(d, f):
-    skins, items = d.get("skins", "?"), d.get("items", "")
-    origin = d.get("origin") or "personal"
-    ru = [f"Аккаунт Fortnite, скинов: {skins}."]
-    en = [f"Fortnite account, {skins} skins."]
-    if items:
-        ru.append(f"Есть: {items}.")
-        en.append(f"Includes: {items}.")
-    if origin != "personal":
-        ru.append(f"Тип происхождения: {ORIGIN_RU.get(origin, origin)}.")
-        en.append(f"Origin: {origin}.")
-    ru.append("Данные для входа выдаются сразу после оплаты. Смените пароль после получения.")
-    ru.append("Формат: логин:пароль:почта:пароль почты. Нужен код с почты: напишите в чат !код")
-    en.append("Format: login:password:email:email password. Need an email code? Send !code in chat.")
-    en.append("Login details are delivered right after payment. Change the password afterwards.")
+    skins = d.get("skins", "?")
+    tag = d.get("tag") or f"[L{d['id']}]"
     return {
         "раздел": str(f["node"]),
-        "название": f"Fortnite | скинов: {skins} | {items}".strip(" |")[:80] + f" [L{d['id']}]",
-        "название_en": f"Fortnite | {skins} skins | {items}".strip(" |")[:80] + f" [L{d['id']}]",
-        "описание": "\n".join(ru), "описание_en": "\n".join(en),
+        "название": title(d, d.get("gold", []), tag),
+        "название_en": title(d, [n for n in ("ESPORTS SKINS" if n == checker.ESPORT_LABEL else n
+                                             for n in d.get("gold", [])) if n.isascii()], tag, 1),
+        "описание": DESCRIPTION_RU, "описание_en": DESCRIPTION_EN,
         "цена": str(d["sell"]), "количество": "1",
         # FunPay считает каждую строку отдельным товаром, поэтому всё в одну
         "товары": " | ".join(d["secret"].splitlines()),
@@ -414,8 +511,14 @@ async def publish(item_id):
         if not f["node"]:
             return await _send("Не задан раздел FunPay", reply_markup=retry)
         try:
-            lot = lot_data(d, f)
             pictures = await asyncio.to_thread(images, item_id)
+            if not d.get("tag"):  # короткая метка: по ней находим продажу
+                number = load("lzt_tag", 0) + 1
+                save("lzt_tag", number)
+                d["tag"] = f"#{number}"
+                update_deal(item_id, tag=d["tag"])
+            d["gold"] = checker.LAST.get(str(item_id), [])
+            lot = lot_data(d, f)
             try:
                 ids = await asyncio.to_thread(upload_images, pictures)
             except Exception:
@@ -434,10 +537,10 @@ async def publish(item_id):
 def check_sales():
     """Сверяет заказы FunPay со сделками по метке [L123] в названии. Возвращает новости."""
     deals, news, acc = load("lzt_deals", []), [], features.account()
-    by_tag = {f"[L{d['id']}]": d for d in deals}
+    by_tag = {d.get("tag") or f"[L{d['id']}]": d for d in deals}
     for row in acc.page("/orders/trade").select("a.tc-item"):
         desc = getattr(row.select_one(".order-desc"), "text", "")
-        d = next((v for tag, v in by_tag.items() if tag in desc), None)
+        d = next((v for tag, v in by_tag.items() if re.search(re.escape(tag) + r"(?!\d)", desc)), None)
         if not d:
             continue
         classes = row.get("class", [])
