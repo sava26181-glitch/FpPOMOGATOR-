@@ -6,6 +6,8 @@ import os
 import time
 from datetime import date
 
+from urllib.parse import parse_qsl, urlsplit
+
 import requests
 from aiogram import F
 from aiogram.filters import Command, CommandObject
@@ -18,7 +20,7 @@ BASES = ("https://api.lzt.market", "https://prod-api.lzt.market")
 OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
 DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
             "skins": 1, "markup": 40, "node": "", "spend": 1000, "buys": 2,
-            "seller": 1, "dry": 1, "extra": {}}
+            "seller": 1, "dry": 1, "extra": {}, "link": ""}
 
 _buy_lock = asyncio.Lock()
 _create_lot = None
@@ -109,7 +111,44 @@ def cosmetic_id(name, kind):
     return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
 
 
+def link_params(link):
+    """Фильтры из ссылки сайта: названия параметров совпадают с API."""
+    skip = ("origin[]", "currency", "page")
+    params = [p for p in parse_qsl(urlsplit(link.strip()).query) if p[0] not in skip]
+    if not params:
+        raise LZTError("В ссылке нет фильтров. Настройте их на lzt.market и скопируйте адрес целиком.")
+    return params + [("currency", "rub"), ("origin[]", "personal")]
+
+
+def diagnose(f):
+    """Добавляет фильтры по одному и показывает, на каком пропадают аккаунты."""
+    if f["link"]:
+        return "По ссылке ничего нет. Откройте её в браузере и проверьте, есть ли там аккаунты."
+    steps = [("личные", [("currency", "rub"), ("origin[]", "personal")]),
+             ("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
+    if f["days"]:
+        steps.append(("отлёга", [("daybreak", f["days"])]))
+    if f["email"] != "any":
+        steps.append(("смена почты", [("change_email", f["email"])]))
+    for key, kind, param in (("pickaxes", "pickaxe", "pickaxe[]"), ("dances", "emote", "dance[]")):
+        for name in f[key]:
+            cid = cosmetic_id(name, kind)
+            steps.append((f"{name} ({cid})", [(param, cid)]))
+    params, lines = [], []
+    for label, extra in steps:
+        params += extra
+        data = api("GET", "/epicgames", params=params)
+        count = data.get("totalItems", len(data.get("items", [])))
+        lines.append(f"{label}: {count}")
+        if not count:
+            break
+        time.sleep(3)  # лимит поиска LZT
+    return "Сколько аккаунтов остаётся:\n" + "\n".join(lines)
+
+
 def search(f):
+    if f["link"]:
+        return api("GET", "/epicgames", params=link_params(f["link"])).get("items", [])
     params = [("currency", "rub"), ("order_by", "price_to_up"), ("origin[]", "personal"),
               ("pmax", f["max"]), ("smin", f["skins"])]
     if f["days"]:
@@ -187,7 +226,7 @@ async def buy(item_id):
         if not f["node"]:
             return await _send(f"Раздел FunPay не задан (/node). Выставьте вручную за {sell} ₽")
         skins = bought.get("epicgames_fortnite_skin_count") or item.get("epicgames_fortnite_skin_count", "?")
-        items = ", ".join(f["pickaxes"] + f["dances"])
+        items = "" if f["link"] else ", ".join(f["pickaxes"] + f["dances"])
         lot = {
             "раздел": str(f["node"]),
             "название": f"Fortnite | скинов: {skins} {items}".strip()[:100],
@@ -249,7 +288,7 @@ async def find(m: Message):
     except Exception as e:
         return await m.answer(f"Ошибка поиска: {e}"[:4000])
     if not items:
-        return await m.answer("Ничего не найдено")
+        return await m.answer((await asyncio.to_thread(diagnose, filters()))[:4000])
     for item in items[:5]:
         text, kb = card(item)
         await m.answer(text, reply_markup=kb)

@@ -36,6 +36,7 @@ h3{font-size:15px;margin:16px 0 8px}.two{gap:10px}.tile{background:#1b1b26;borde
 <section id="buy" hidden><h1>Автобай</h1>
 <div class="g"><div id="day" class="m">Загрузка…</div><label class="row">Авто-режим<input type="checkbox" id="auto"></label><label class="row">Тест без покупок<input type="checkbox" id="dry"></label></div>
 <button class="main" id="find"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"/></svg>Найти аккаунты</button><div id="found"></div>
+<div class="g">Ссылка с lzt.market (если заполнена, фильтры ниже для поиска не используются)<input data-f="link" placeholder="https://lzt.market/fortnite?..."><div class="m">Настройте фильтры на сайте и скопируйте адрес. Лимиты цены и покупок действуют как обычно.</div></div>
 <div class="g">Кирки (через запятую)<input data-f="pickaxes">Эмоции<input data-f="dances">Смена почты<select data-f="email"><option value="yes">Да</option><option value="no">Нет</option><option value="any">Любая</option></select>
 <div class="two" id="nums"></div></div><div class="g"><h3>Перепродажа на FunPay</h3><div class="m">На поиск не влияет: куда и с какой наценкой выставлять купленное.</div><div class="two" id="sale"></div><button class="main" id="savef">Сохранить фильтры</button></div><div class="g" id="deals"></div></section>
 <section id="set" hidden><h1>Настройки</h1><div class="g" id="toggles"></div>Разделы для автоподнятия (номера через запятую)<input data-s="raise_nodes">Ваши указания для DeepSeek<textarea data-s="prompt"></textarea>База знаний<textarea data-s="knowledge" style="min-height:180px"></textarea><button class="main" id="save">Сохранить</button></section>
@@ -80,9 +81,9 @@ const fields=()=>Object.fromEntries([...document.querySelectorAll('[data-f]')].m
 $('savef').onclick=async()=>{await saveF({f:fields()});say('Сохранено')};
 $('auto').onchange=e=>{const on=e.target.checked,go=()=>saveF({auto:on});if(!on)return go();tg.showConfirm('Включить авто-режим? Без режима теста он тратит деньги.',ok=>ok?go():e.target.checked=false)};
 $('dry').onchange=e=>{const on=e.target.checked,go=()=>saveF({f:{dry:on?1:0}});if(on)return go();tg.showConfirm('Выключить тест? Покупки станут настоящими.',ok=>ok?go():e.target.checked=true)};
-$('find').onclick=async()=>{const b=$('find');b.disabled=true;try{await saveF({f:fields()});const {items}=await api('lzt_find');
+$('find').onclick=async()=>{const b=$('find');b.disabled=true;try{await saveF({f:fields()});const {items,why}=await api('lzt_find');
   $('found').replaceChildren(...(items.length?items.map(x=>{const btn=el('button',{className:'main',textContent:`Купить за ${Math.round(x.price)} ₽`,onclick:()=>tg.showConfirm(`Купить #${x.id} за ${Math.round(x.price)} ₽?`,async ok=>{if(!ok)return;btn.disabled=true;await api('lzt_buy',{id:x.id});say('Готово. Результат в чате с ботом.');api('lzt').then(lzt)})});
-    return el('div',{className:'g'},el('b',{textContent:x.title}),el('div',{className:'m',textContent:'Скинов: '+x.skins}),btn)}):[el('div',{className:'g',textContent:'Ничего не найдено'})]))}finally{b.disabled=false}};
+    return el('div',{className:'g'},el('b',{textContent:x.title}),el('div',{className:'m',textContent:'Скинов: '+x.skins}),btn)}):[el('div',{className:'g',textContent:why||'Ничего не найдено',style:'white-space:pre-line'})]))}finally{b.disabled=false}};
 $('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;try{await home('refresh')}finally{b.disabled=false}};
 $('up').onclick=async()=>say((await api('raise')).lines.join('\n'));
 $('load').onclick=async()=>{const {fields}=await api('fields',{node:$('node').value});$('extra').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).flatMap(([k,o])=>{const i=el(o?'select':'input');i.dataset.k=k;if(o)i.append(...o.map(v=>el('option',{value:v,textContent:v})));return [k.slice(7,-1),i]}))};

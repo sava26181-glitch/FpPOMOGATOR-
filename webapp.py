@@ -90,10 +90,12 @@ async def start(load_form, create_lot):
         elif name == "lzt_save":
             return lzt_save(body)
         elif name == "lzt_find":
-            return {"items": [{"id": i["item_id"], "title": i.get("title", "")[:90],
+            found = autobuy.search(autobuy.filters())
+            why = "" if found else autobuy.diagnose(autobuy.filters())
+            return {"why": why, "items": [{"id": i["item_id"], "title": i.get("title", "")[:90],
                                "price": autobuy.price_of(i),
                                "skins": i.get("epicgames_fortnite_skin_count", "?")}
-                              for i in autobuy.search(autobuy.filters())[:15]]}
+                              for i in found[:15]]}
         elif name == "raise":
             return {"lines": features.raise_lots()}
         elif name == "reply":
