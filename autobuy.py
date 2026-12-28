@@ -690,4 +690,170 @@ async def find(m: Message):
     except Exception as e:
         return await m.answer(f"Ошибка поиска: {e}"[:4000])
     if not items:
-        return await m.answer((await asyncio
+        text = await asyncio.to_thread(diagnose, filters())
+        return await m.answer(text[:4000])
+    for item in items[:5]:
+        text, kb = card(item)
+        await m.answer(text, reply_markup=kb)
+
+
+async def on_buy(c: CallbackQuery):
+    global _send
+    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
+    await c.answer("Проверяю…")
+    try:
+        await buy(int(c.data[4:]))
+    except Exception as e:
+        await c.message.answer(f"Ошибка: {e}"[:4000])
+
+
+async def deals(m: Message):
+    rows = [f"{d['date']} #{d['id']}: {d['buy']:.0f} → {d['sell']} ₽"
+            + (" · продан" if d.get("sold") else " · в продаже" if d.get("listed") else " · не выставлен")
+            for d in load("lzt_deals", [])[-30:]]
+    total, count = profit()
+    await m.answer("\n".join(rows + [f"Прибыль: {total:.0f} ₽ с {count} продаж"]) if rows else "Покупок пока нет")
+
+
+def menu_keyboard():
+    on, dry = load("lzt_auto", False), filters()["dry"]
+    button = lambda t, d: InlineKeyboardButton(text=t, callback_data="lztm:" + d)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [button("Найти аккаунты", "find"), button("Сделки", "deals")],
+        [button(f"Авто: {'вкл' if on else 'выкл'}", "auto"),
+         button(f"Тест: {'вкл' if dry else 'выкл'}", "dry")]])
+
+
+async def menu(m: Message):
+    await m.answer("Автобай", reply_markup=menu_keyboard())
+
+
+HELP = """/menu: кнопки автобая
+/find: поиск, /deals: сделки и прибыль, /auto on|off
+/origin personal,resale или /origin all — какие происхождения брать
+/withdraw сумма: напоминание о выводе
+/collage ссылка: картинки аккаунта без покупки
+/fields 248 и /lotfield: поля раздела
+Ручной лот: раздел:, название:, цена:, описание:, товары:
+/save, /templates, /del: шаблоны. /stats, /ai, /funpay"""
+
+
+async def help_text(m: Message):
+    await m.answer(HELP, reply_markup=menu_keyboard())
+
+
+async def on_menu(c: CallbackQuery):
+    global _send
+    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
+    action = c.data.split(":")[1]
+    await c.answer()
+    if action == "find":
+        return await find(c.message)
+    if action == "deals":
+        return await deals(c.message)
+    if action == "auto":
+        save("lzt_auto", not load("lzt_auto", False))
+    else:
+        f = filters()
+        f["dry"] = 0 if f["dry"] else 1
+        save("lzt_filters", f)
+    await c.message.edit_reply_markup(reply_markup=menu_keyboard())
+
+
+async def on_retry(c: CallbackQuery):
+    global _send
+    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
+    await c.answer("Выставляю…")
+    await publish(c.data.split(":")[1])
+
+
+async def auto(m: Message, command: CommandObject):
+    arg = (command.args or "").strip()
+    if arg in ("on", "off"):
+        save("lzt_auto", arg == "on")
+    s = today()
+    await m.answer(f"Авто: {'вкл' if load('lzt_auto', False) else 'выкл'} (/auto on|off)\n"
+                   f"Сегодня: {s['spent']:.0f} ₽, покупок {s['buys']}, "
+                   f"dry={filters()['dry']}")
+
+
+async def collage(m: Message, command: CommandObject):
+    """/collage ссылка на аккаунт: прислать картинки без покупки."""
+    found = re.search(r"lzt\.market/(\d+)", command.args or "")
+    if not found:
+        return await m.answer("Пример: /collage https://lzt.market/123456/")
+    await m.answer("Делаю картинки, первый раз это долго…")
+    try:
+        pictures = await asyncio.to_thread(collages, int(found[1]))
+    except Exception as e:
+        return await m.answer(f"Не получилось: {e}"[:4000])
+    for n, picture in enumerate(pictures):
+        await m.answer_document(BufferedInputFile(picture, f"inventory{n + 1}.jpg"))
+
+
+async def lot_field(m: Message, command: CommandObject):
+    """/lotfield fields[type] значение — обязательное поле раздела (см. /fields НОМЕР)."""
+    key, _, value = (command.args or "").partition(" ")
+    f = filters()
+    if key.startswith("fields[") or key == "server_id":
+        if value.strip() in ("", "-"):
+            f["extra"].pop(key, None)
+        else:
+            f["extra"][key] = value.strip()
+        save("lzt_filters", f)
+    await m.answer(f"Поля лота: {f['extra'] or 'нет'}\nЗадать: /lotfield fields[имя] значение или /lotfield server_id номер")
+
+
+def setup(dp, create_lot):
+    global _create_lot
+    _create_lot = create_lot
+    mine = F.from_user.id == OWNER
+    dp.message.register(set_filter, Command(
+        "f", "dance", "email", "origin", "days", "max", "skins", "markup",
+        "node", "dry", "limits", "reset", "params"), mine)
+    dp.message.register(find, Command("find"), mine)
+    dp.message.register(deals, Command("deals"), mine)
+    dp.message.register(auto, Command("auto"), mine)
+    dp.message.register(wallet_cmd, Command("wallet"), mine)
+    dp.message.register(help_text, Command("start", "help"), mine)
+    dp.message.register(menu, Command("menu"), mine)
+    dp.callback_query.register(on_menu, F.data.startswith("lztm:"), mine)
+    dp.callback_query.register(on_retry, F.data.startswith("lztr:"), mine)
+    dp.message.register(withdraw, Command("withdraw"), mine)
+    dp.message.register(collage, Command("collage"), mine)
+    dp.message.register(lot_field, Command("lotfield"), mine)
+    dp.callback_query.register(on_buy, F.data.startswith("lzt:"), mine)
+
+
+async def auto_loop(send_plain, create_lot):
+    global _send, _create_lot
+    async def send(t, **kw):
+        # send_plain из главного файла принимает только текст, клавиатуру добавляем сами
+        message = await send_plain(t)
+        if kw.get("reply_markup"):
+            await message.edit_reply_markup(reply_markup=kw["reply_markup"])
+
+    _send, _create_lot = send, create_lot
+    sales = asyncio.create_task(sales_loop())  # ссылка держит задачу живой
+    while True:
+        try:
+            if load("lzt_auto", False):
+                f = filters()
+                refusals = 0
+                for item in await asyncio.to_thread(search, f):
+                    seen = f["dry"] and item["item_id"] in _shown
+                    if not seen and check_limits(item, f) is None:
+                        _shown.add(item["item_id"])
+                        if await buy(item["item_id"]) is False:
+                            refusals += 1
+                            if refusals < 3 and load("lzt_auto", False):
+                                await asyncio.sleep(3)
+                                continue  # отказ: пробуем следующий аккаунт
+                        break  # не больше одной покупки за цикл
+        except Exception as e:
+            log.exception("auto")
+            try:
+                await send(f"Авто-режим: {e}"[:4000])
+            except Exception:
+                log.exception("send")
+        await asyncio.sleep(600)
