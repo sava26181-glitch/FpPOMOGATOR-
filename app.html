@@ -15,21 +15,31 @@ button:active{transform:scale(.96)}button:disabled{opacity:.5}
 .main,nav .on,#bars i:last-child,input[type=checkbox]:checked{background:linear-gradient(135deg,#8b5cf6,#22d3ee);color:#fff}
 input[type=checkbox]:checked:before{background:#fff}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 #stats{white-space:pre-wrap;font-size:14px}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-4px;margin-right:6px}
+body{background:radial-gradient(circle at 90% 0,#2a1f55,transparent 45%) fixed,#08080c}
+.g,nav{background:#14141c;border:1px solid #262633;border-radius:22px;box-shadow:none}nav{background:rgba(20,20,28,.92)}
+button,input,textarea,select{border-radius:14px}button{background:#1d1d29;border:1px solid #2e2e40}
+.main{border:0;padding:15px}.act button{height:80px;border-radius:18px;background:#14141c}
+.act svg,nav svg{display:block;margin:0 auto 6px;width:24px;height:24px}.act svg{color:#8b9cf6}nav button{border:0}
+h3{font-size:15px;margin:16px 0 8px}.two{gap:10px}.tile{background:#1b1b26;border-radius:14px;padding:12px}.tile b{display:block;font-size:20px;margin:4px 0}
+.item{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid #262633;font-size:13px}
+#online{white-space:nowrap;font-size:13px;padding:8px 14px;border-radius:99px}#hi{font-size:24px}#bars{height:44px}
 </style></head><body>
 <section id="home"><div class="row"><div><div class="m">FpPOMOGATOR</div><h1 id="hi">Привет</h1></div><button id="online">…</button></div>
 <div class="g"><div class="m">Баланс</div><div id="balance" style="font-size:44px;font-weight:800">…</div><div class="m">Закрытые заказы за 7 дней (с момента установки)</div><div id="bars"></div></div>
-<div class="g"><div class="row"><span class="m" id="at">Статистика собирается…</span><button id="refresh">⟳ Обновить</button></div><div id="stats"></div></div>
-<div class="act"><button data-go="lot"><b>＋</b>Новый лот</button><button id="up"><b>↑</b>Поднять</button><button data-go="chats"><b>✉</b>Ответить</button></div><div class="g" id="events"></div></section>
+<div class="act"><button data-go="lot"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Новый лот</button><button id="up"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>Поднять</button><button data-go="chats"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Ответить</button></div>
+<div class="g"><div class="row"><span class="m" id="at">Статистика собирается…</span><button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5"/></svg>Обновить</button></div><div id="stats"></div></div>
+<div class="g" id="events"></div></section>
 <section id="lot" hidden><h1>Новый лот</h1>Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button><div id="extra"></div>
-Название<input id="title">Описание<textarea id="desc"></textarea><div id="chips"></div><button id="keep">＋ Сохранить описание</button><br><br>Цена<input id="price" inputmode="decimal">Количество<input id="amount" inputmode="numeric">Товары для автовыдачи<textarea id="goods"></textarea><button class="main" id="create">Создать лот</button></section>
+Название<input id="title">Описание<textarea id="desc"></textarea><div id="chips"></div><button id="keep">Сохранить описание</button><br><br>Цена<input id="price" inputmode="decimal">Количество<input id="amount" inputmode="numeric">Товары для автовыдачи<textarea id="goods"></textarea><button class="main" id="create">Создать лот</button></section>
 <section id="chats" hidden><h1>Чаты</h1><div id="list"></div></section>
 <section id="buy" hidden><h1>Автобай</h1>
 <div class="g"><div id="day" class="m">Загрузка…</div><label class="row">Авто-режим<input type="checkbox" id="auto"></label><label class="row">Тест без покупок<input type="checkbox" id="dry"></label></div>
-<button class="main" id="find">🔍 Найти аккаунты</button><div id="found"></div>
+<button class="main" id="find"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"/></svg>Найти аккаунты</button><div id="found"></div>
 <div class="g">Кирки (через запятую)<input data-f="pickaxes">Эмоции<input data-f="dances">Смена почты<select data-f="email"><option value="yes">Да</option><option value="no">Нет</option><option value="any">Любая</option></select>
-<div class="two" id="nums"></div><button class="main" id="savef">Сохранить фильтры</button></div><div class="g" id="deals"></div></section>
+<div class="two" id="nums"></div></div><div class="g"><h3>Перепродажа на FunPay</h3><div class="m">На поиск не влияет: куда и с какой наценкой выставлять купленное.</div><div class="two" id="sale"></div><button class="main" id="savef">Сохранить фильтры</button></div><div class="g" id="deals"></div></section>
 <section id="set" hidden><h1>Настройки</h1><div class="g" id="toggles"></div>Разделы для автоподнятия (номера через запятую)<input data-s="raise_nodes">Ваши указания для DeepSeek<textarea data-s="prompt"></textarea>База знаний<textarea data-s="knowledge" style="min-height:180px"></textarea><button class="main" id="save">Сохранить</button></section>
-<nav><button data-go="home" class="on"><b>⌂</b>Главная</button><button data-go="lot"><b>＋</b>Лот</button><button data-go="buy"><b>⚡</b>Автобай</button><button data-go="chats"><b>✉</b>Чаты</button><button data-go="set"><b>⚙</b>Настройки</button></nav>
+<nav><button data-go="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>Главная</button><button data-go="lot"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Лот</button><button data-go="buy"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 10-13h-7z"/></svg>Автобай</button><button data-go="chats"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Чаты</button><button data-go="set"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg>Настройки</button></nav>
 <script>
 const tg=Telegram.WebApp,$=id=>document.getElementById(id);tg.ready();tg.expand();
 const say=t=>tg.showAlert?tg.showAlert(String(t).slice(0,250)):alert(t);
@@ -41,11 +51,18 @@ function show(s){
   $('toggles').replaceChildren(...Object.entries(names).map(([k,t])=>{const i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
     i.onchange=()=>api('setting',{key:k,value:i.checked?'1':'0'}).catch(()=>i.checked=!i.checked);return el('label',{className:'row'},t,i)}));
   document.querySelectorAll('[data-s]').forEach(i=>i.value=s.settings[i.dataset.s])}
+function drawStats(t){
+  const tile=(n,v,s='')=>el('div',{className:'tile'},el('span',{className:'m',textContent:n}),el('b',{textContent:v}),el('span',{className:'m',textContent:s}));
+  const get=n=>t.match(new RegExp(n+': (\\d+) на ([\\d.]+)'))||[0,0,0],money=v=>Math.round(v).toLocaleString('ru')+' ₽';
+  const sales=get('Продажи'),back=get('Возвраты'),wait=get('Ждут подтверждения');
+  const top=(t.split('Топ товаров:\n')[1]||'').split('\n').filter(Boolean).map(l=>{const [n,...r]=l.split(' × ');
+    return el('div',{className:'item'},el('span',{textContent:r.join(' × ').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim()}),el('b',{textContent:n}))});
+  $('stats').replaceChildren(...(t?[el('div',{className:'two'},tile('Продажи',money(sales[2]),sales[1]+' шт.'),tile('Возвраты',money(back[2]),back[1]+' шт.'),tile('Ждут',money(wait[2]),wait[1]+' шт.'),tile('Заказов',(t.match(/заказов: (\d+)/)||[0,0])[1],'последние')),el('h3',{textContent:'Топ товаров'}),...top]:[]))}
 async function home(name='home'){render(await api(name))}
 function render(h){try{localStorage.dash=JSON.stringify(h)}catch(e){}
-  if(h.at)$('at').textContent='Обновлено в '+new Date(h.at*1000).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});$('stats').textContent=h.stats;$('hi').textContent='Привет, '+(h.online?h.name:'продавец');$('online').textContent=h.online?'● Онлайн':'○ Нет связи';
+  if(h.at)$('at').textContent='Обновлено в '+new Date(h.at*1000).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});drawStats(h.stats||'');$('hi').textContent='Привет, '+(h.online?h.name:'продавец');$('online').textContent=h.online?'● Онлайн':'○ Нет связи';
   $('balance').textContent=h.balance==null?'—':h.balance+' ₽';const max=Math.max(1,...h.bars);
-  $('bars').replaceChildren(...h.bars.map(v=>{const i=el('i');i.style.height=Math.max(6,v/max*80)+'px';return i}));
+  $('bars').replaceChildren(...h.bars.map(v=>{const i=el('i');i.style.height=Math.max(6,v/max*44)+'px';return i}));
   $('events').replaceChildren(...(h.events.length?h.events:['Пока событий нет']).map(t=>el('div',{className:'row',textContent:t})));
   $('list').replaceChildren(...(h.chats.length?h.chats.map(c=>{const i=el('input',{placeholder:'Ответить'});
     return el('div',{className:'g'},el('b',{textContent:c.name}),el('div',{className:'m',textContent:c.text}),i,
@@ -54,7 +71,7 @@ function render(h){try{localStorage.dash=JSON.stringify(h)}catch(e){}
 document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const t=b.dataset.go;document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==t);
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===t));if(t==='home'||t==='chats')home();if(t==='buy')api('lzt').then(lzt);tg.HapticFeedback?.selectionChanged()});
 const nums={max:'Макс. цена ₽',skins:'Мин. скинов',days:'Отлёга, дней',markup:'Наценка %',node:'Раздел FunPay',spend:'Лимит ₽ в день',buys:'Покупок в день',seller:'С одного продавца'};
-$('nums').append(...Object.entries(nums).map(([k,t])=>{const i=el('input',{inputMode:'numeric'});i.dataset.f=k;return el('label',{className:'m'},t,i)}));
+for(const [k,t] of Object.entries(nums)){const i=el('input',{inputMode:'numeric'});i.dataset.f=k;$(k==='node'||k==='markup'?'sale':'nums').append(el('label',{className:'m'},t,i))}
 function lzt(d){$('day').textContent=`Сегодня: ${Math.round(d.day.spent)} ₽, покупок ${d.day.buys}`;$('auto').checked=d.auto;$('dry').checked=!!d.f.dry;
   document.querySelectorAll('[data-f]').forEach(i=>i.value=[].concat(d.f[i.dataset.f]).join(', '));
   $('deals').replaceChildren(el('b',{textContent:'Сделки'}),...(d.deals.length?d.deals.map(x=>el('div',{className:'row',textContent:`${x.date} · #${x.id} · ${Math.round(x.buy)} → ${x.sell} ₽`})):[el('div',{className:'m',textContent:'Покупок пока нет'})]))}

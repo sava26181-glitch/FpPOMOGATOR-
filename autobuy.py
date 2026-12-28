@@ -106,7 +106,7 @@ def cosmetic_id(name, kind):
             raise LZTError(f"Не нашёл предмет: {name} (нужно английское название)")
         cache[key] = r.json()["data"]["id"].lower()
         save("cosmetic_ids", cache)
-    return cache[key]
+    return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
 
 
 def search(f):
