@@ -393,6 +393,9 @@ def lot_data(d, f):
         "цена": str(d["sell"]), "количество": "1",
         # FunPay считает каждую строку отдельным товаром, поэтому всё в одну
         "товары": " | ".join(d["secret"].splitlines()),
+        # обязательные поля раздела 248 (Fortnite); /lotfield их переопределяет
+        **({"server_id": "1220", "fields[type]": "Продажа", "fields[skin]": str(skins)}
+           if str(f["node"]) == "248" else {}),
         **f["extra"],
     }
 
@@ -570,7 +573,7 @@ async def set_filter(m: Message, command: CommandObject):
             return await m.answer(
                 "Примеры: /f Leviathan Axe · /dance Floss · /email yes · /days 30 · "
                 "/max 500 · /limits 1000 2 1 · /dry 1 · "
-                "/origins personal,brute,stealer · /resale_any on · «-» сбрасывает на все")
+                "/origins personal,brute,stealer · /resale_any on · «-» = все")
     except ValueError:
         return await m.answer("Нужны числа. Например: /limits 1000 2 1")
     save("lzt_filters", f)
