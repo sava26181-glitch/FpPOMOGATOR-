@@ -8,7 +8,15 @@ from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKe
 import store
 import features
 
-API = "https://prod-api.lzt.market"
+# Возможные базовые URL и пути для категории Fortnite
+BASES = [
+    "https://api.lzt.market",
+    "https://prod-api.lzt.market",
+]
+PATHS = [
+    "/fortnite",
+    "/market/fortnite",
+]
 
 DEFAULTS = {
     "pickaxes": ["Leviathan Axe"],
@@ -49,8 +57,7 @@ class Http:
         self.s.headers["Authorization"] = "Bearer " + "".join(os.environ["LZT_TOKEN"].split())
         self.s.headers["User-Agent"] = "Mozilla/5.0 lzt-bot"
 
-    def call(self, method: str, path: str, base: str = API, **kw) -> Dict[str, Any]:
-        url = base + path
+    def call(self, method: str, url: str, **kw) -> Dict[str, Any]:
         last: Optional[Exception] = None
         for attempt in range(3):
             try:
@@ -100,14 +107,22 @@ def params_for(f: Dict[str, Any], page: int = 1) -> Dict[str, Any]:
     if f["email"] in ("yes", "no"):
         p["changeEmail"] = f["email"]
     if f["pickaxes"]:
-        p["pickaxe"] = [cosmetic(x) for x in f["pickaxes"]]
+        p["pickaxe[]"] = [cosmetic(x) for x in f["pickaxes"]]
     if f["dances"]:
-        p["dance"] = [cosmetic(x) for x in f["dances"]]
+        p["dance[]"] = [cosmetic(x) for x in f["dances"]]
     return p
 
 def search(f: Dict[str, Any], page: int = 1) -> List[Dict[str, Any]]:
-    data = http.call("GET", "/fortnite", params=params_for(f, page))
-    return data.get("items", []) or []
+    errors = []
+    for base in BASES:
+        for path in PATHS:
+            url = base + path
+            try:
+                data = http.call("GET", url, params=params_for(f, page))
+                return data.get("items", []) or []
+            except RuntimeError as e:
+                errors.append(str(e))
+    raise RuntimeError("search fail: " + " | ".join(errors)[:400])
 
 def find(limit: int = 10, pages: int = 2) -> List[Dict[str, Any]]:
     f = filters()
@@ -173,7 +188,9 @@ def buy(item_id: int, price: int) -> Dict[str, Any]:
     if store.settings().get(f"buy:{item_id}"):
         raise RuntimeError("Этот аккаунт уже покупался")
     store.set_setting(key, str(spent + price))
-    item = http.call("POST", f"/{item_id}/fast-buy", params={"price": price})["item"]
+    # Для покупки используем тот же базовый URL, что и для поиска
+    url = BASES[0] + PATHS[0] + f"/{item_id}/fast-buy"
+    item = http.call("POST", url, params={"price": price})["item"]
     store.set_setting(f"buy:{item_id}", secrets_line(item))
     seller = str(item.get("seller_id") or item.get("seller") or "")
     if seller:
@@ -181,7 +198,8 @@ def buy(item_id: int, price: int) -> Dict[str, Any]:
     return item
 
 def image(item_id: int) -> int:
-    raw = base64.b64decode(http.call("GET", f"/{item_id}/image", params={"type": "skins"})["base64"])
+    url = BASES[0] + PATHS[0] + f"/{item_id}/image"
+    raw = base64.b64decode(http.call("GET", url, params={"type": "skins"})["base64"])
     acc = features.account()
     r = acc.http.post("https://funpay.com/file/addOfferImage", timeout=60,
                       data={"file_id": "0"},
