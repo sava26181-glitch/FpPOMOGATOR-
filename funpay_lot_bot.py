@@ -38,47 +38,10 @@ def get_page(url):
     return BeautifulSoup(r.text, "html.parser")
 
 def load_form(node):
-    """Возвращает (поля формы, варианты списков) и диагностирует ответ FunPay."""
-    if not str(node).isdigit():
-        raise ValueError("Номер раздела должен быть числом из URL раздела FunPay.")
-
-    url = f"{BASE}/lots/offerEdit?node={int(node)}"
-    response = session.get(url, timeout=20, allow_redirects=True)
-    response.raise_for_status()
-    page = BeautifulSoup(response.text, "html.parser")
-
-    # Основной селектор FunPay; запасной поиск нужен, если сайт изменил CSS-класс формы.
-    form = page.select_one("form.form-offer-editor")
+    """Возвращает (поля формы, варианты выпадающих списков)."""
+    form = get_page(f"/lots/offerEdit?node={node}").select_one("form.form-offer-editor")
     if form is None:
-        candidates = page.select("form")
-        for candidate in candidates:
-            names = {el.get("name", "") for el in candidate.select("input[name], textarea[name], select[name]")}
-            if "node_id" in names or any(name.startswith("fields[") for name in names):
-                form = candidate
-                break
-
-    if form is None:
-        title = page.title.get_text(" ", strip=True) if page.title else "без title"
-        forms = page.select("form")
-        form_info = [
-            {"class": f.get("class", []), "inputs": [e.get("name") for e in f.select("input[name], textarea[name], select[name]")[:8]]}
-            for f in forms[:4]
-        ]
-        final_url = response.url
-        if "login" in final_url.lower() or "auth" in final_url.lower():
-            reason = "FunPay перенаправил запрос на страницу входа. Cookie не принята сервером."
-        elif response.status_code in (403, 429):
-            reason = f"FunPay ограничил запрос (HTTP {response.status_code}); возможна защита от частых запросов."
-        elif "captcha" in response.text.lower() or "cloudflare" in response.text.lower():
-            reason = "Вместо формы FunPay вернул страницу проверки/защиты."
-        else:
-            reason = "Страница открылась, но ожидаемая форма редактирования не найдена. Возможно, изменился HTML FunPay или указан не ID категории."
-        raise ValueError(
-            f"Не удалось загрузить форму раздела {node}. {reason} "
-            f"HTTP={response.status_code}; URL={final_url}; title={title}; найденные формы={form_info or 'нет'}. "
-            "Проверьте, что число взято из URL /lots/ЧИСЛО/, а не из URL отдельного лота."
-        )
-
+        raise ValueError("Форма не найдена: проверьте golden_key и номер раздела.")
     data, options = {}, {}
     for el in form.select("input[name], textarea[name], select[name]"):
         name = el["name"]
@@ -217,15 +180,10 @@ async def start(m: Message):
 @dp.message(Command("fields"))
 async def fields(m: Message):
     try:
-        parts = (m.text or "").split()
-        if len(parts) != 2:
-            return await m.answer("Укажите номер раздела из URL FunPay. Пример: /fields 248")
-        node = parts[1]
-        if not node.isdigit():
-            return await m.answer("Номер раздела должен быть числом. Пример: /fields 248")
+        node = m.text.split()[1]
         data, options = await asyncio.to_thread(load_form, int(node))
     except Exception as e:
-        return await m.answer(f"Ошибка: {e}\nПример: /fields 248")
+        return await m.answer(f"Ошибка: {e}\nПример: /fields 123")
     lines = [f"{n}: {' | '.join(options[n]) if n in options else ''}"
              for n in data if n.startswith("fields[")]
     if "server_id" in options:
