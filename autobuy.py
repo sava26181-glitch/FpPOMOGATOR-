@@ -8,8 +8,7 @@ from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKe
 import store
 import features
 
-API = "https://prod-api.lzt.market"
-API_ALT = "https://api.lzt.market"
+API = "https://api.lzt.market"
 
 DEFAULTS = {
     "pickaxes": ["Leviathan Axe"],
@@ -19,7 +18,7 @@ DEFAULTS = {
     "max": 4000,           # цена до, ₽
     "skins": 10,           # скинов от
     "markup": 40,          # наценка, %
-    "node": 248,           # раздел FunPay
+    "node": 248,           # раздел FunPay (только для публикации лота)
     "spend": 4000,         # лимит ₽/день
     "buys": 2,             # покупок/день
     "seller": 1,           # покупок с одного продавца/день
@@ -44,7 +43,6 @@ def save(f: Dict[str, Any]) -> None:
 def today() -> str:
     return features.today()
 
-# --- HTTP с ретраями ---
 class Http:
     def __init__(self):
         self.s = requests.Session()
@@ -58,7 +56,9 @@ class Http:
             try:
                 r = self.s.request(method, url, timeout=90, **kw)
                 if r.status_code == 429 or r.status_code >= 500:
-                    time.sleep((1, 2, 4)[attempt]); last = RuntimeError(f"{method} {url} -> {r.status_code}"); continue
+                    time.sleep((1, 2, 4)[attempt])
+                    last = RuntimeError(f"{method} {url} -> {r.status_code}")
+                    continue
                 if r.status_code in (401, 403):
                     raise RuntimeError(f"{method} {url} -> {r.status_code} (токен?)")
                 try:
@@ -69,13 +69,13 @@ class Http:
                     raise RuntimeError(f"{method} {url} ({r.status_code}): {data.get('errors')}"[:400])
                 return data
             except requests.RequestException as e:
-                last = e; time.sleep((1, 2, 4)[attempt])
+                last = e
+                time.sleep((1, 2, 4)[attempt])
         raise RuntimeError(f"HTTP fail: {last}")
 
 http = Http()
 lock = asyncio.Lock()
 
-# --- косметика ---
 def cosmetic(name: str) -> str:
     cache = _j("cosmetic_ids", {})
     if name in cache:
@@ -87,7 +87,6 @@ def cosmetic(name: str) -> str:
     store.set_setting("cosmetic_ids", json.dumps(cache))
     return cid
 
-# --- поиск ---
 def params_for(f: Dict[str, Any], page: int = 1) -> Dict[str, Any]:
     p: Dict[str, Any] = {
         "pmax": f["max"],
@@ -96,28 +95,19 @@ def params_for(f: Dict[str, Any], page: int = 1) -> Dict[str, Any]:
         "order_by": "price_to_up",
         "daybreak": f["days"],
         "page": page,
+        "origin[]": "personal",
     }
     if f["email"] in ("yes", "no"):
-        p["change_email"] = f["email"]
+        p["changeEmail"] = f["email"]
     if f["pickaxes"]:
-        p["pickaxe[]"] = [cosmetic(x) for x in f["pickaxes"]]
+        p["pickaxe"] = [cosmetic(x) for x in f["pickaxes"]]
     if f["dances"]:
-        p["dance[]"] = [cosmetic(x) for x in f["dances"]]
+        p["dance"] = [cosmetic(x) for x in f["dances"]]
     return p
 
 def search(f: Dict[str, Any], page: int = 1) -> List[Dict[str, Any]]:
-    errors = []
-    for base in (API, API_ALT):
-        for path in ("/fortnite", "/epicgames"):
-            try:
-                data = http.call("GET", path, base=base, params=params_for(f, page))
-                return data.get("items", []) or []
-            except RuntimeError as e:
-                errors.append(str(e))
-                if "(404)" in str(e):
-                    continue
-                raise
-    raise RuntimeError("search fail: " + " | ".join(errors)[:400])
+    data = http.call("GET", "/fortnite", params=params_for(f, page))
+    return data.get("items", []) or []
 
 def find(limit: int = 10, pages: int = 2) -> List[Dict[str, Any]]:
     f = filters()
@@ -144,11 +134,14 @@ def taken() -> Dict[str, int]:
     return d.get("sellers", {}) if d.get("date") == today() else {}
 
 def mark(seller: str) -> None:
-    s = taken(); s[seller] = s.get(seller, 0) + 1
+    s = taken()
+    s[seller] = s.get(seller, 0) + 1
     store.set_setting("auto_taken", json.dumps({"date": today(), "sellers": s}))
 
 def deals() -> List[Tuple[Dict[str, Any], int, int]]:
-    f = filters(); sellers = taken(); out = []
+    f = filters()
+    sellers = taken()
+    out = []
     for i in find(limit=20, pages=2):
         cost = math.ceil(float(i.get("price", 0)))
         if not cost:
@@ -172,7 +165,8 @@ def secrets_line(item: Dict[str, Any]) -> str:
     return line
 
 def buy(item_id: int, price: int) -> Dict[str, Any]:
-    f = filters(); key = "spent:" + today()
+    f = filters()
+    key = "spent:" + today()
     spent = float(store.settings().get(key, 0))
     if spent + price > f["spend"]:
         raise RuntimeError(f"Лимит {f['spend']} ₽: потрачено {spent:.0f}")
@@ -197,9 +191,11 @@ def image(item_id: int) -> int:
     return r.json()["fileId"]
 
 def publish(item: Dict[str, Any], price: int, create_lot, sell: Optional[int] = None) -> str:
-    f = filters(); skins = item.get("fortnite_skin_count", "?")
+    f = filters()
+    skins = item.get("fortnite_skin_count", "?")
     lot = {
-        "раздел": str(f["node"]), "fields[type]": "Продажа",
+        "раздел": str(f["node"]),
+        "fields[type]": "Продажа",
         "название": f"Fortnite аккаунт, скинов: {skins}",
         "описание": (f"Аккаунт Fortnite. Кирка: {', '.join(f['pickaxes']) or '—'}. "
                      f"Эмоция: {', '.join(f['dances']) or '—'}. Скинов: {skins}. "
@@ -257,7 +253,7 @@ def show(f: Dict[str, Any]) -> str:
         f"Цена до: {f['max']} ₽\n"
         f"Скинов от: {f['skins']}\n"
         f"Наценка: {f['markup']}%\n"
-        f"Раздел: {f['node']}\n"
+        f"FunPay раздел лотов: {f['node']}\n"
         f"Лимит: {f['spend']} ₽ / {f['buys']} шт / продавец {f['seller']}\n"
         f"Dry-run: {'да' if f['dry'] else 'нет'}"
     )
@@ -275,36 +271,45 @@ def setup(dp, create_lot) -> None:
         p = m.text.split()[1:]
         f = await _get()
         if p and p[0].isdigit():
-            f["days"] = int(p[0]); await asyncio.to_thread(save, f)
+            f["days"] = int(p[0])
+            await asyncio.to_thread(save, f)
         await m.answer(f"Отлёга: ≤ {f['days']} дн.\n/days 40")
 
     @dp.message(Command("max"))
     async def maxp(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if p and p[0].isdigit():
-            f["max"] = int(p[0]); await asyncio.to_thread(save, f)
+            f["max"] = int(p[0])
+            await asyncio.to_thread(save, f)
         await m.answer(f"Цена до: {f['max']} ₽\n/max 4000")
 
     @dp.message(Command("skins"))
     async def skins(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if p and p[0].isdigit():
-            f["skins"] = int(p[0]); await asyncio.to_thread(save, f)
+            f["skins"] = int(p[0])
+            await asyncio.to_thread(save, f)
         await m.answer(f"Скинов от: {f['skins']}\n/skins 10")
 
     @dp.message(Command("email"))
     async def email(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if p and p[0].lower() in ("yes", "no", "any"):
-            f["email"] = p[0].lower(); await asyncio.to_thread(save, f)
+            f["email"] = p[0].lower()
+            await asyncio.to_thread(save, f)
         await m.answer(f"Смена почты: {f['email']}\n/email yes | no | any")
 
     @dp.message(Command("pick"))
     async def pick(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if not p or p[0] == "list":
             return await m.answer("Кирки: " + (", ".join(f["pickaxes"]) or "—"))
-        op = p[0].lower(); name = " ".join(p[1:]).strip()
+        op = p[0].lower()
+        name = " ".join(p[1:]).strip()
         if op == "add" and name and name not in f["pickaxes"]:
             f["pickaxes"].append(name)
         elif op == "rm":
@@ -318,10 +323,12 @@ def setup(dp, create_lot) -> None:
 
     @dp.message(Command("dance"))
     async def dance(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if not p or p[0] == "list":
             return await m.answer("Эмоции: " + (", ".join(f["dances"]) or "—"))
-        op = p[0].lower(); name = " ".join(p[1:]).strip()
+        op = p[0].lower()
+        name = " ".join(p[1:]).strip()
         if op == "add" and name and name not in f["dances"]:
             f["dances"].append(name)
         elif op == "rm":
@@ -335,21 +342,26 @@ def setup(dp, create_lot) -> None:
 
     @dp.message(Command("markup"))
     async def markup(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if p and p[0].isdigit():
-            f["markup"] = int(p[0]); await asyncio.to_thread(save, f)
+            f["markup"] = int(p[0])
+            await asyncio.to_thread(save, f)
         await m.answer(f"Наценка: {f['markup']}%\n/markup 40")
 
     @dp.message(Command("node"))
     async def node(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if p and p[0].isdigit():
-            f["node"] = int(p[0]); await asyncio.to_thread(save, f)
-        await m.answer(f"Раздел: {f['node']}\n/node 248")
+            f["node"] = int(p[0])
+            await asyncio.to_thread(save, f)
+        await m.answer(f"FunPay раздел для лотов: {f['node']}\n/node 248 (это НЕ поиск)")
 
     @dp.message(Command("limits"))
     async def limits(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if len(p) >= 3 and all(x.isdigit() for x in p[:3]):
             f["spend"], f["buys"], f["seller"] = map(int, p[:3])
             await asyncio.to_thread(save, f)
@@ -357,9 +369,11 @@ def setup(dp, create_lot) -> None:
 
     @dp.message(Command("dry"))
     async def dry(m: Message):
-        p = m.text.split()[1:]; f = await _get()
+        p = m.text.split()[1:]
+        f = await _get()
         if p and p[0].lower() in ("on", "off"):
-            f["dry"] = 1 if p[0].lower() == "on" else 0; await asyncio.to_thread(save, f)
+            f["dry"] = 1 if p[0].lower() == "on" else 0
+            await asyncio.to_thread(save, f)
         await m.answer(f"Dry-run: {'вкл' if f['dry'] else 'выкл'}\n/dry on | off")
 
     @dp.message(Command("reset"))
