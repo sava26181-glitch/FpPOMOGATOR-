@@ -393,71 +393,37 @@ def update_deal(item_id, **changes):
     save("lzt_deals", deals)
 
 
-DESCRIPTION_RU = """🎮 Добро пожаловать в магазин аккаунтов Fortnite! 💎
+DESCRIPTION_RU = """🎮 Аккаунты Fortnite — скины, кирки, эмоции.
 
-Здесь ты найдёшь аккаунты с крутыми скинами по приятным ценам! 🛒
+🛡️ Гарантия по сделке
+⚡ Быстрая выдача
+📩 Почта привязана
 
-✨ Почему выбирают меня?
+📦 Купить: выбрал → оплатил → получил данные → проверил.
 
-🛡️ Гарантия на аккаунты согласно условиям сделки.
-⚡ Быстрая выдача после оплаты.
-📩 Аккаунты с привязанной почтой.
-🤝 Поддержка и помощь после покупки.
-⭐ Отзывы довольных покупателей.
+⚠️ Важно:
+🎥 Видео с оплаты до входа — для споров
+🔍 Проверяй сразу
+🔐 Данные не передавай
+📌 Передача аккаунта может нарушать правила Epic Games
 
-📦 Как проходит покупка?
+🔑 Формат: логин:пароль:почта:пароль почты. Код с почты — !код"""
 
-🛍️ Выбираешь аккаунт.
-💳 Оплачиваешь заказ.
-🔑 Получаешь данные для входа.
-✅ Проверяешь аккаунт.
+DESCRIPTION_EN = """🎮 Fortnite accounts — skins, pickaxes, emotes.
 
-⚠️ Важные правила:
+🛡️ Warranty per deal
+⚡ Fast delivery
+📩 Email linked
 
-🎥 Обязательно записывай видео с момента оплаты до входа в аккаунт! Это поможет при решении спорных ситуаций.
-🔍 Проверяй аккаунт сразу после получения.
-🧾 Сохраняй чек и переписку.
-🔐 Не передавай данные третьим лицам.
-📌 Учитывай правила Epic Games — передача аккаунтов может нарушать условия сервиса.
+📦 Buy: pick → pay → get details → check.
 
-⏳ Не отвечаю сразу? Немного подожди — я обязательно вернусь!
+⚠️ Important:
+🎥 Video from payment to login — for disputes
+🔍 Check right away
+🔐 Don't share details
+📌 Account transfer may break Epic Games rules
 
-🏆 Спасибо за доверие! Приятной игры в Fortnite! 🎯
-
-🔑 Формат данных: логин:пароль:почта:пароль почты. Нужен код с почты: напиши в чат !код"""
-
-DESCRIPTION_EN = """🎮 Welcome to the Fortnite account shop! 💎
-
-Here you will find accounts with cool skins at friendly prices! 🛒
-
-✨ Why choose me?
-
-🛡️ Account warranty according to the deal terms.
-⚡ Fast delivery after payment.
-📩 Accounts come with a linked email.
-🤝 Support and help after purchase.
-⭐ Reviews from happy buyers.
-
-📦 How does buying work?
-
-🛍️ Choose an account.
-💳 Pay for the order.
-🔑 Receive the login details.
-✅ Check the account.
-
-⚠️ Important rules:
-
-🎥 Be sure to record a video from payment until you log in! It helps to resolve disputes.
-🔍 Check the account right after you receive it.
-🧾 Keep the receipt and the chat.
-🔐 Do not share the details with anyone.
-📌 Mind the Epic Games rules: transferring accounts may break the terms of service.
-
-⏳ No instant reply? Please wait a little, I will be back!
-
-🏆 Thank you for your trust! Enjoy Fortnite! 🎯
-
-🔑 Data format: login:password:email:email password. Need an email code? Send !code in chat."""
+🔑 Format: login:password:email:email password. Email code — !code"""
 
 
 EMOJI = ["☂️", "🔥", "💎", "⭐", "👑", "⚡", "🎯", "🚀", "🍀", "🎮"]
