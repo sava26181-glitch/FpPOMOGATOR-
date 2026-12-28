@@ -15,7 +15,7 @@ def clean(text):
 
 def allowed(chat_id):
     """Не больше 6 сообщений в минуту с чата и 300 запросов к ИИ в сутки."""
-    now, day = time.time(), time.strftime("%d")
+    now, day = time.time(), time.strftime("%Y-%m-%d")
     hits[chat_id] = [t for t in hits.get(chat_id, []) if now - t < 60] + [now]
     daily[day] = daily.get(day, 0) + 1
     return len(hits[chat_id]) <= 6 and daily[day] <= 300

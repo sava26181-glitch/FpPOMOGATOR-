@@ -22,9 +22,15 @@ class Account:
         r = self.http.get(BASE + path, timeout=20)
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
-        app = json.loads(soup.body.get("data-app-data", "{}"))
-        if not app.get("userId"):
-            raise RuntimeError("FunPay не признал golden_key")
+        body = soup.body
+        if body is None:
+            raise RuntimeError("FunPay вернул страницу без body")
+        try:
+            app = json.loads(body.get("data-app-data", "{}"))
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Не удалось прочитать данные сессии FunPay") from exc
+        if not app.get("userId") or not app.get("csrf-token"):
+            raise RuntimeError("FunPay не признал golden_key или не выдал CSRF-токен")
         self.id, self.csrf = int(app["userId"]), app["csrf-token"]
         return soup
 
@@ -36,39 +42,69 @@ class Account:
     def contacts(self):
         result = []
         for c in self.page("/chat/").select("a.contact-item"):
-            chat_id, name = int(c["data-id"]), c.select_one(".media-user-name").text.strip()
+            name_node = c.select_one(".media-user-name")
+            if not c.get("data-id") or name_node is None:
+                continue
+            try:
+                chat_id = int(c["data-id"])
+            except (TypeError, ValueError):
+                continue
+            name = name_node.get_text(" ", strip=True)
             self.chats[name] = chat_id
-            result.append((chat_id, name, int(c.get("data-node-msg", 0))))
+            result.append((chat_id, name, int(c.get("data-node-msg", 0) or 0)))
         return result
 
     def history(self, chat_id):
         r = self.http.get(BASE + "/chat/history", params={"node": chat_id, "last_message": 10**12},
                           headers={"x-requested-with": "XMLHttpRequest"}, timeout=20)
         r.raise_for_status()
-        return (r.json().get("chat") or {}).get("messages", [])
+        try:
+            payload = r.json()
+        except ValueError as exc:
+            raise RuntimeError("FunPay вернул некорректную историю чата") from exc
+        return (payload.get("chat") or {}).get("messages", [])
 
     def send_message(self, chat_id, text):
         request = {"action": "chat_message", "data": {"node": chat_id, "last_message": -1, "content": text}}
         r = self.http.post(BASE + "/runner/", timeout=20, headers={"x-requested-with": "XMLHttpRequest"},
                            data={"objects": "[]", "request": json.dumps(request), "csrf_token": self.csrf})
         r.raise_for_status()
-        error = (r.json().get("response") or {}).get("error")
+        try:
+            payload = r.json()
+        except ValueError as exc:
+            raise RuntimeError("FunPay вернул некорректный ответ при отправке сообщения") from exc
+        response = payload.get("response") or {}
+        error = response.get("error")
         if error:
             raise RuntimeError(f"FunPay не принял сообщение: {error}")
+        if response.get("done") is False:
+            raise RuntimeError("FunPay не подтвердил отправку сообщения")
 
     def get_chat_by_name(self, name, *_):
         if name not in self.chats:
             self.contacts()
-        return NS(id=self.chats[name])
+        chat_id = self.chats.get(name)
+        if chat_id is None:
+            match = next((value for key, value in self.chats.items()
+                          if key.casefold() == str(name).casefold()), None)
+            chat_id = match
+        if chat_id is None:
+            raise KeyError(f"Чат с пользователем {name!r} не найден")
+        return NS(id=chat_id)
 
     def orders(self):
         result = []
         for item in self.page("/orders/trade").select("a.tc-item"):
+            order_node = item.select_one(".tc-order")
+            buyer_node = item.select_one(".media-user-name")
+            if order_node is None or buyer_node is None:
+                continue
             classes = item.get("class", [])
             status = "REFUNDED" if "warning" in classes else "PAID" if "info" in classes else "CLOSED"
-            result.append(NS(id=item.select_one(".tc-order").text.strip().lstrip("#"),
-                             buyer_username=item.select_one(".media-user-name").text.strip(),
+            price_text = getattr(item.select_one(".tc-price"), "text", "0")
+            price_value = "".join(c for c in price_text if c.isdigit() or c == ".")
+            result.append(NS(id=order_node.get_text(strip=True).lstrip("#"),
+                             buyer_username=buyer_node.get_text(strip=True),
                              status=enums.OrderStatuses[status],
-                             price=float("".join(c for c in getattr(item.select_one(".tc-price"), "text", "0")
-                                                 if c.isdigit() or c == ".") or 0)))
+                             price=float(price_value or 0)))
         return result

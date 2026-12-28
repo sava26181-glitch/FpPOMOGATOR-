@@ -9,7 +9,7 @@ import os
 import re
 import tempfile
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -23,9 +23,10 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton
 import checker
 import features
 import store
+import letters2
 
 log = logging.getLogger("autobuy")
-BASES = ("https://api.lzt.market", "https://prod-api.lzt.market")
+BASES = ("https://api.lzt.market",)  # официальный API host из документации
 OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
 DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
             "skins": 1, "markup": 40, "node": "248", "spend": 1000, "buys": 2,
@@ -60,55 +61,80 @@ def filters():
 
 
 def today():
+    # Render обычно работает в UTC; отчёты проекта ведутся по UTC+5.
+    current_day = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
     s = load("lzt_day", {})
-    if s.get("date") != str(date.today()):
-        s = {"date": str(date.today()), "spent": 0, "buys": 0, "sellers": {}}
+    if s.get("date") != current_day:
+        s = {"date": current_day, "spent": 0, "buys": 0, "sellers": {}}
     return s
 
 
 # ---------- API ----------
 def api(method, path, retry=True, **kw):
-    headers = {"Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}",
-               "Accept": "application/json"}
-    last, refused = "нет ответа", False
-    for attempt in range(4 if retry else 1):
-        base = BASES[attempt % 2] if retry else load("lzt_base", BASES[0])
+    """Вызов официального LZT API с конечными таймаутами и безопасными retry.
+
+    retry_request повторяется тем же HTTP-запросом (как требует документация),
+    но не более 100 раз. Обычные сетевые/429/5xx ошибки имеют отдельный
+    небольшой лимит. Тела запросов и заголовки авторизации в логи не попадают.
+    """
+    token = os.environ.get("LZT_TOKEN", "").strip()
+    if not token:
+        raise LZTError("Не задан LZT_TOKEN")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    max_retry_request = min(100, max(1, int(os.getenv("LZT_RETRY_REQUEST_ATTEMPTS", "100"))))
+    transient_attempts = 4 if retry else 1
+    retry_request_count = 0
+    transient_count = 0
+    last = "нет ответа"
+    base = BASES[0]
+
+    while True:
         try:
-            r = requests.request(method, base + path, headers=headers, timeout=180, **kw)
-        except requests.RequestException as e:
-            last = repr(e)
-        else:
-            try:
-                data = r.json()
-            except ValueError:
-                data = {}
-            errors = data.get("errors")
-            if r.ok and not errors:
-                save("lzt_base", base)
-                return data
-            last = f"{r.status_code} {base}{path}: {errors or r.text[:300]}"
-            busy = "retry_request" in str(errors)
-            refused = r.status_code == 403 and bool(errors)
-            if not (busy or r.status_code in (404, 429) or r.status_code >= 500):
-                break
-            # retry_request означает, что операция не выполнена и её надо повторить
-            if not retry and busy:
-                for _ in range(10):
-                    time.sleep(3)
-                    r = requests.request(method, base + path, headers=headers, timeout=180, **kw)
-                    data = r.json()
-                    errors = data.get("errors")
-                    if r.ok and not errors:
-                        return data
-                    last = f"{r.status_code}: {errors}"
-                    if "retry_request" not in str(errors):
-                        break
-                break
-        if retry:
-            time.sleep(3 * (attempt + 1))
-    error = LZTError(last)
-    error.refused = refused
-    raise error
+            response = requests.request(method, base + path, headers=headers,
+                                        timeout=(5, 25), **kw)
+        except requests.RequestException as exc:
+            last = f"сетевая ошибка {type(exc).__name__}"
+            transient_count += 1
+            if transient_count >= transient_attempts:
+                raise LZTError(last) from exc
+            time.sleep(min(2 ** (transient_count - 1), 5))
+            continue
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise LZTError(f"LZT вернул не JSON (HTTP {response.status_code})") from exc
+        if not isinstance(payload, dict):
+            raise LZTError(f"LZT вернул неожиданный формат JSON (HTTP {response.status_code})")
+
+        errors = payload.get("errors")
+        error_text = " ".join(map(str, errors)) if isinstance(errors, (list, tuple)) else str(errors or "")
+        if response.ok and not errors:
+            return payload
+
+        last = f"HTTP {response.status_code}: {error_text or 'ошибка API'}"
+        if "retry_request" in error_text.lower():
+            retry_request_count += 1
+            if retry_request_count >= max_retry_request:
+                raise LZTError(f"LZT не завершил проверку после {retry_request_count} повторов")
+            # Не меняем параметры: документация требует повторить тот же запрос.
+            time.sleep(min(0.5 + retry_request_count * 0.1, 2.0))
+            continue
+
+        if response.status_code == 401:
+            raise LZTError("LZT: неверный или просроченный API Token (HTTP 401)")
+        refused = response.status_code in (400, 403, 404)
+        if refused or response.status_code < 500 and response.status_code != 429:
+            error = LZTError(last)
+            error.refused = refused
+            raise error
+
+        transient_count += 1
+        if transient_count >= transient_attempts:
+            error = LZTError(last)
+            error.refused = False
+            raise error
+        time.sleep(min(2 ** (transient_count - 1), 5))
 
 
 def cosmetic_id(name, kind):
@@ -142,8 +168,11 @@ def build_params(f):
     """Фильтры из ссылки, поверх них то, что заполнено в полях ниже."""
     params = link_params(f["link"]) if f["link"] else [
         ("currency", "rub"), ("order_by", "price_to_up")]
+    # Не берём объявления без передаваемых данных почты. Это фильтр наличия
+    # email_login_data в карточке LZT, а не гарантия фактического входа в ящик.
     mine = {"pmax": f["max"], "smin": f["skins"], "daybreak": f["days"],
-            "change_email": f["email"] if f["email"] != "any" else ""}
+            "change_email": f["email"] if f["email"] != "any" else "",
+            "email_login_data": "true"}
     mine = {k: v for k, v in mine.items() if v}
     params = [p for p in params if p[0] not in mine] + list(mine.items())
     for key, kind, param in (("pickaxes", "pickaxe", "pickaxe[]"), ("dances", "emote", "dance[]")):
@@ -247,7 +276,8 @@ def diagnose(f):
 
 def search(f):
     params, result = build_params(f), []
-    for page in range(1, 4):
+    max_pages = min(3, max(1, int(os.getenv("LZT_SEARCH_PAGES", "3"))))
+    for page in range(1, max_pages + 1):
         data = api("GET", "/epicgames", params=params + [("page", page)])
         result += [i for i in data.get("items", []) if safe(i)]
         if len(result) >= 40 or not data.get("hasNextPage"):
@@ -309,6 +339,12 @@ async def wallet_cmd(m: Message, command: CommandObject):
                     + json.dumps(data, ensure_ascii=False, indent=1))[:4000], parse_mode=None)
 
 
+def preflight_item(item_id, expected_price):
+    """Run the non-purchasing validation sequence before confirm-buy."""
+    from lzt_purchase import preflight_item as _preflight
+    return _preflight(item_id, expected_price, api, price_of)
+
+
 async def buy(item_id):
     async with _buy_lock:
         f = filters()
@@ -333,8 +369,9 @@ async def buy(item_id):
         save("lzt_bought", load("lzt_bought", []) + [str(item_id)])
         checked = False
         try:
-            # сначала проверка аккаунта (деньги не списываются), потом отдельно покупка
-            await asyncio.to_thread(api, "POST", f"/{item_id}/check-account", retry=False)
+            # Только последовательная проверка, затем отдельное подтверждение покупки.
+            # Fast Buy намеренно не используется. При любой неопределённости — стоп.
+            item = await asyncio.to_thread(preflight_item, item_id, price)
             checked = True
             res = await asyncio.to_thread(api, "POST", f"/{item_id}/confirm-buy",
                                           retry=False, json=buy_body(item))
@@ -533,30 +570,44 @@ async def publish(item_id):
 
 
 def check_sales():
-    """Сверяет заказы FunPay со сделками по метке [L123] в названии. Возвращает новости."""
+    """Сверяет оплаченные заказы с меткой сделки и сохраняет покупателя/почтовый ID."""
     deals, news, acc = load("lzt_deals", []), [], features.account()
+    dirty = False
     by_tag = {d.get("tag") or f"[L{d['id']}]": d for d in deals}
     for row in acc.page("/orders/trade").select("a.tc-item"):
         desc = getattr(row.select_one(".order-desc"), "text", "")
-        d = next((v for tag, v in by_tag.items() if re.search(re.escape(tag) + r"(?!\d)", desc)), None)
+        d = next((v for tag, v in by_tag.items()
+                  if re.search(re.escape(tag) + r"(?!\d)", desc)), None)
         if not d:
             continue
+        mailbox_id = letters2.mailbox_id_from_description(desc)
+        if mailbox_id and d.get("mailbox_id") != mailbox_id:
+            d["mailbox_id"] = mailbox_id
+            dirty = True
+        buyer_node = row.select_one(".media-user-name")
+        if not buyer_node:
+            continue
+        buyer = buyer_node.text.strip()
+        try:
+            chat_id = str(acc.get_chat_by_name(buyer).id)
+        except (KeyError, AttributeError):
+            log.warning("Не удалось сопоставить чат FunPay с заказом %s", d.get("id"))
+            continue
+        if d.get("chat") != chat_id or d.get("buyer") != buyer:
+            d.update(chat=chat_id, buyer=buyer)
+            dirty = True
         classes = row.get("class", [])
         status = "refunded" if "warning" in classes else "paid" if "info" in classes else "closed"
         if d.get("status") == status:
             continue
-        buyer = row.select_one(".media-user-name").text.strip()
-        try:
-            d["chat"] = str(acc.get_chat_by_name(buyer).id)
-        except KeyError:
-            log.warning("не нашёл чат покупателя %s", buyer)
-            continue  # попробуем в следующий раз
-        d.update(status=status, listed=True, sold=status == "closed", paid_at=d.get("paid_at") or time.time())
+        d.update(status=status, listed=True, sold=status == "closed",
+                 paid_at=d.get("paid_at") or time.time())
+        dirty = True
         gain = d["sell"] - d["buy"]
         news.append({"paid": f"Продан аккаунт {d['id']}, покупатель {buyer}. Ждём подтверждения.",
                      "closed": f"Сделка {d['id']} закрыта, прибыль {gain:.0f} ₽",
                      "refunded": f"Возврат по аккаунту {d['id']}"}[status])
-    if news:
+    if dirty:
         save("lzt_deals", deals)
     return news
 
@@ -580,12 +631,16 @@ def lzt_get(base, path, params=None):
     for _ in range(10):
         r = requests.get(base + path, params=params, timeout=100, headers={
             "Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}", "Accept": "application/json"})
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
         if "retry_request" not in str(data.get("errors")):
             break
         time.sleep(3)  # LZT просит повторить тот же запрос
     if not r.ok or data.get("errors"):
-        raise RuntimeError(f"{r.status_code}: {data.get('errors')}")
+        detail = data.get("errors") or (r.text[:250] if not data else "неизвестная ошибка")
+        raise RuntimeError(f"{r.status_code}: {detail}")
     return data
 
 
@@ -603,49 +658,15 @@ def letters_info(letters):
 
 
 def email_code(item_id):
-    """Спрашивает код и письма сразу на обоих адресах LZT: побеждает первый ответ с кодом."""
-    deal = next((d for d in load("lzt_deals", []) if str(d["id"]) == str(item_id)), {})
-    parts = deal.get("secret", "").rsplit(":", 2)
-
-    def from_item(base):
-        data = lzt_get(base, f"/{item_id}/email-code").get("codeData") or {}
-        fresh = time.time() - float(data.get("date") or 0) < 900
-        _code_report["email-code"] = f"поля {sorted(data)}, свежий: {'да' if fresh else 'нет'}"
-        return data.get("code") if fresh else None
-
-    def from_letters(base):
-        res = lzt_get(base, "/letters2", {"email": parts[1], "password": parts[2], "limit": 10})
-        letters = res.get("letters") or []
-        if isinstance(letters, dict):  # письма могут прийти словарём
-            letters = list(letters.values())
-        _code_report["letters2"] = f"ключи ответа {sorted(res)}; {letters_info(letters)}"
-        return letter_code(letters)
-
-    sources = [from_item]
-    if len(parts) == 3 and "@" in parts[1]:
-        sources.append(from_letters)
-    pool = ThreadPoolExecutor(4)
-    jobs = [pool.submit(source, base) for source in sources for base in BASES]
-    answered, error = False, None
-    try:
-        for job in as_completed(jobs):
-            try:
-                code = job.result()
-                answered = True
-                if code:
-                    return code
-            except Exception as e:
-                # без текста запроса: в нём пароль почты
-                # RuntimeError из lzt_get: это код и текст ответа LZT, их показываем
-                reason = str(e)[:300] if type(e) is RuntimeError else type(e).__name__
-                if len(parts) == 3 and parts[2]:
-                    reason = reason.replace(parts[2], "***")
-                error = RuntimeError(f"LZT не ответил: {reason}")
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-    if not answered and error:
-        raise error
-    return None
+    """Получает только свежий Epic-код с почты, привязанной к описанию купленного лота."""
+    deal = next((d for d in load("lzt_deals", []) if str(d.get("id")) == str(item_id)), None)
+    if not deal:
+        raise letters2.Letters2Error("Заказ не найден")
+    mailbox_id = deal.get("mailbox_id")
+    if not mailbox_id:
+        raise letters2.Letters2Error("В описании оплаченного лота не найден ID почты (#N)")
+    since = float(deal.get("paid_at") or time.time()) - 60
+    return letters2.find_code(mailbox_id, since=since)
 
 
 _code_busy = set()  # чаты, где код уже ищется
@@ -690,7 +711,7 @@ async def buyer_code(chat_id, text, reply):
             log.exception("check_sales")
             raise RuntimeError(f"не удалось проверить статус заказа на FunPay ({type(e).__name__}: {e})")
         mine = [d for d in load("lzt_deals", [])
-                if d.get("chat") == str(chat_id) and d.get("status") in ("paid", "closed")]
+                if d.get("chat") == str(chat_id) and d.get("status") == "paid"]
         if not mine:
             await _send(f"Просят код в чате {chat_id}, но оплаченной сделки там не нашёл")
             await reply(chat_id, "Не вижу оплаченного заказа в этом чате. Продавец проверит и ответит здесь.")
@@ -703,8 +724,13 @@ async def buyer_code(chat_id, text, reply):
         await reply(chat_id, "Ищу код в письмах, это может занять до 15 минут, пришлю сам.")
         code, error = await wait_code(d["id"])
         if code:
+            current = next((x for x in load("lzt_deals", []) if str(x.get("id")) == str(d["id"])), {})
+            used = current.get("sent_codes", [])
+            if code in used:
+                await reply(chat_id, "Этот код уже выдавался. Запросите новый код в Epic Games и повторите !код.")
+                return True
+            update_deal(d["id"], sent_codes=used + [code], codes=current.get("codes", 0) + 1)
             await reply(chat_id, f"Ваш код: {code}")
-            update_deal(d["id"], codes=d.get("codes", 0) + 1)
         elif error:
             raise error
         else:
@@ -713,8 +739,7 @@ async def buyer_code(chat_id, text, reply):
         log.exception("code")
         await _send(f"Не смог выдать код в чате {chat_id}: {e}"[:4000])
         try:  # чтобы покупатель не ждал молча
-            await reply(chat_id, "Не получилось получить код автоматически. Код также можно посмотреть в почте аккаунта "
-                        "(почта и пароль в данных заказа) или напишите !код ещё раз позже.")
+            await reply(chat_id, "Не получилось получить код автоматически. Продавец проверит заказ и ответит здесь.")
         except Exception:
             log.exception("code reply")
     finally:
@@ -960,4 +985,5 @@ async def auto_loop(send_plain, create_lot):
                 await send(f"Авто-режим: {e}"[:4000])
             except Exception:
                 log.exception("send")
-        await asyncio.sleep(600)
+        # Частое сканирование без обхода лимитов API: интервал настраивается.
+        await asyncio.sleep(max(15, int(os.getenv("LZT_SCAN_INTERVAL", "45"))))

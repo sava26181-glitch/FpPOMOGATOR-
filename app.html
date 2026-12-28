@@ -44,7 +44,7 @@ h3{font-size:15px;margin:16px 0 8px}.two{gap:10px}.tile{background:#1b1b26;borde
 <script>
 const tg=Telegram.WebApp,$=id=>document.getElementById(id);tg.ready();tg.expand();
 const say=t=>tg.showAlert?tg.showAlert(String(t).slice(0,250)):alert(t);
-async function api(n,body={}){const r=await fetch('/api/'+n,{method:'POST',headers:{'X-Init-Data':tg.initData},body:JSON.stringify(body)});const j=await r.json();if(j.error){say(j.error);throw j.error}return j}
+async function api(n,body={}){const r=await fetch('/api/'+n,{method:'POST',headers:{'X-Init-Data':tg.initData,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)});let j;try{j=await r.json()}catch(e){throw new Error('Сервер вернул не JSON (HTTP '+r.status+')')}if(!r.ok||j.error){const message=j.error||('HTTP '+r.status);say(message);throw new Error(message)}return j}
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
 function show(s){
   $('chips').replaceChildren(...Object.entries(s.templates).map(([n,b])=>el('button',{textContent:n,onclick:()=>$('desc').value=b})));

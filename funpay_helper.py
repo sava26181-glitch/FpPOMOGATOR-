@@ -1,5 +1,6 @@
 """Чат FunPay: ответы через DeepSeek и просьба об отзыве после заказа."""
 import asyncio, logging, os, re, time
+from pathlib import Path
 import requests
 import store
 import features
@@ -62,8 +63,19 @@ def notify(text):
             requests.post(os.environ["PUSHCUT_URL"], json={"title": "FunPay", "text": text[:500]}, timeout=10)
         except requests.RequestException:
             logging.warning("Pushcut недоступен")
-    requests.post(f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage",
-                  json={"chat_id": os.environ["OWNER_ID"], "text": text[:4000]}, timeout=20)
+    # Не даём сбою Telegram-уведомления прерывать обработку события FunPay.
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage",
+            json={"chat_id": os.environ["OWNER_ID"], "text": text[:4000]}, timeout=20)
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get("ok"):
+            raise RuntimeError(payload.get("description", "Telegram API вернул ok=false"))
+        return True
+    except Exception:
+        logging.exception("Не удалось отправить уведомление владельцу в Telegram")
+        return False
 
 def api_url():
     url = "".join(os.getenv("DEEPSEEK_URL", "https://api.deepseek.com").split()).rstrip("/")
@@ -84,7 +96,7 @@ def check_ai():
         return f"{e}\n\nДоступные модели: {names}"
 
 def ask_ai(history, cfg):
-    with open("knowledge.txt", encoding="utf-8") as f:
+    with Path(__file__).with_name("knowledge.txt").open(encoding="utf-8") as f:
         knowledge = cfg["knowledge"] or f.read()
     rules = RULES
     if cfg["login"] != "1":
@@ -98,13 +110,39 @@ def ask_ai(history, cfg):
             "messages": [{"role": "system", "content": system}] + history}
     if "api.deepseek.com" in api_url():
         body["thinking"] = {"type": "disabled"}
-    r = requests.post(api_url() + "/chat/completions", json=body, headers=auth(), timeout=60)
+    r = None
+    for attempt in range(3):
+        try:
+            r = requests.post(api_url() + "/chat/completions", json=body,
+                              headers=auth(), timeout=(8, 30))
+            if r.status_code not in (429, 500, 502, 503, 504) or attempt == 2:
+                break
+        except requests.RequestException:
+            if attempt == 2:
+                raise
+        time.sleep(1.5 * (attempt + 1))
+    if r is None:
+        raise RuntimeError("DeepSeek не вернул HTTP-ответ")
     if not r.ok:
-        raise RuntimeError(f"ИИ ответил ошибкой {r.status_code}: {r.text[:300]}")
-    text = r.json()["choices"][0]["message"].get("content") or ""
+        raise RuntimeError(f"ИИ ответил ошибкой HTTP {r.status_code}")
+    try:
+        payload = r.json()
+    except ValueError as exc:
+        raise RuntimeError("DeepSeek вернул некорректный JSON") from exc
+    choices = payload.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"DeepSeek вернул ответ без choices: {str(payload)[:500]}")
+    choice = choices[0]
+    message = choice.get("message") or {}
+    text = message.get("content") or ""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     if not text:
-        raise RuntimeError("ИИ вернул пустой ответ")
+        reason = choice.get("finish_reason", "unknown")
+        refusal = message.get("refusal")
+        raise RuntimeError(
+            f"DeepSeek не вернул текст (finish_reason={reason}"
+            f"{', refusal=' + str(refusal)[:160] if refusal else ''})"
+        )
     return text
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36"
@@ -162,6 +200,12 @@ async def on_message(client, m):
         answer = await asyncio.to_thread(ask_ai, history, cfg)
     except Exception as e:
         history.pop()
+        # Покупатель не остаётся без ответа при сбое DeepSeek.
+        try:
+            await send(m.chat_id, "Сейчас не получается подготовить автоматический ответ. "
+                                 "Продавец получил уведомление и ответит здесь.")
+        except Exception:
+            logging.exception("Не удалось отправить резервный ответ покупателю")
         await asyncio.to_thread(notify, f"ИИ не смог ответить: {e}\nСообщение: {m.text}")
         return
     if features.unsafe(answer) or "СТОП" in answer or "```" in answer or len(answer) > 700:
@@ -196,9 +240,8 @@ async def listen():
                 logging.exception("Ошибка обработки события")
 
 def greet_paid(acc, buyer):
+    # Системное сообщение об оплате не зависит от переключателя DeepSeek.
     cfg = store.settings()
-    if cfg["ai"] != "1":
-        return
     chat_id = acc.get_chat_by_name(buyer).id
     if f" {chat_id}," in cfg["blacklist"]:
         return

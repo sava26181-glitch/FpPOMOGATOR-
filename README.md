@@ -1,12 +1,89 @@
-# FunPay помощник
+# FpPOMOGATOR — FunPay / Telegram помощник
 
-Render: Web Service. Build: `pip install -r requirements.txt`. Start: `python funpay_lot_bot.py`.
+## Запуск на Render
 
-## Environment
-- BOT_TOKEN, OWNER_ID, GOLDEN_KEY, DATABASE_URL (Supabase Session pooler)
-- DEEPSEEK_API_KEY: ключ посредника
-- DEEPSEEK_URL: его Base URL
-- DEEPSEEK_MODEL: не обязательно (по умолчанию deepseek-flash)
+- Тип сервиса: **Web Service**.
+- Runtime: **Python 3.11+**.
+- Build: `pip install -r requirements.txt`.
+- Start: `python funpay_lot_bot.py`.
+- Порт веб-панели берётся из `PORT` (Render задаёт его автоматически).
 
-Команды: /start, /ai, /funpay, /stats, /fields, /save, /templates, /del.
-Ключи в репозиторий не загружайте. Сообщения покупателей проходят через посредника ИИ.
+## Переменные окружения
+
+Обязательные для основного запуска:
+
+- `BOT_TOKEN` — токен Telegram-бота.
+- `OWNER_ID` — числовой Telegram ID владельца.
+- `GOLDEN_KEY` — cookie `golden_key` аккаунта FunPay.
+- `DATABASE_URL` — PostgreSQL URL (например, Supabase Session Pooler).
+- `LZT_TOKEN` — токен LZT Market (используется автобаем и проверкой сделок).
+
+Для ИИ:
+
+- `DEEPSEEK_API_KEY` — ключ API.
+- `DEEPSEEK_URL` — необязательно, Base URL; по умолчанию `https://api.deepseek.com`.
+- `DEEPSEEK_MODEL` — необязательно, по умолчанию `deepseek-flash`.
+
+Для Telegram-аккаунта и WebApp:
+
+- `TG_API_ID` и `TG_API_HASH` — нужны функциям входа в отдельный Telegram-аккаунт.
+- `RENDER_EXTERNAL_URL` — публичный HTTPS URL сервиса, нужен кнопке WebApp.
+- `PUSHCUT_URL` — необязательно, URL уведомлений Pushcut.
+
+Все секреты добавляйте в **Render → Environment**, не в исходники и не в Git. Никому не отправляйте `GOLDEN_KEY`, `BOT_TOKEN`, `LZT_TOKEN`, `DEEPSEEK_API_KEY`, `TG_API_HASH` или сохранённую Telegram StringSession.
+
+## Команды
+
+`/start`, `/ai`, `/funpay`, `/stats`, `/fields`, `/save`, `/templates`, `/del`, `/menu`, `/find`, `/deals`, `/auto`, `/wallet`, `/withdraw`, `/collage`, `/lotfield`, `/tglogin`, `/pay`, `/press`, `/tgout`.
+
+## Важные замечания
+
+- FunPay не предоставляет стабильный публичный API продавца. Интеграция использует неофициальные HTTP/AJAX-механизмы и разбор HTML; изменения сайта могут потребовать обновления парсера. См. [описание ограничений](https://github.com/AlexFed1104/FunPay-ControlPanel/blob/main/funpay-api/README.md).
+- Перед реальными покупками оставьте автобай в режиме теста (`dry=1`) и проверьте фильтры, дневной лимит и данные лота. Выключение тестового режима может списывать деньги.
+- Сохранённые данные заказов содержат учётные данные приобретённых аккаунтов. Ограничьте доступ к базе данных и логам.
+- Telegram StringSession — полноценный секрет авторизации аккаунта. Не публикуйте содержимое базы и резервных копий.
+- Проверьте соответствие автоматизации правилам FunPay, LZT Market и Epic Games.
+
+## Локальная проверка
+
+```bash
+python -m compileall -q .
+node --check /tmp/app-script.js
+```
+
+Для проверки JavaScript извлеките содержимое последнего тега `<script>` из `app.html` в `/tmp/app-script.js`.
+
+
+## Автоматическая выдача кодов Letters 2
+
+Добавьте в Render → Environment переменную `MAILBOXES_JSON`. Это JSON-словарь с числовыми ID почтовых ящиков:
+
+```json
+{"1":{"email":"mail1@example.com","password":"PASSWORD_1"},"2":{"email":"mail2@example.com","password":"PASSWORD_2"}}
+```
+
+В описании каждого лота должен присутствовать явный маркер `#1`, `#2` и т. д. Идентификатор извлекается из описания заказа FunPay и сохраняется в записи сделки. Для выдачи кодов требуется точное совпадение чата покупателя с сохранённым чатом и статус `paid`. Если ID почты не найден или не настроен, код не выдаётся.
+
+Letters 2 использует `GET https://api.lzt.market/letters2` с Bearer `LZT_TOKEN` и query-параметрами `email`, `password`, `limit` (10–50). Повтор `retry_request` ограничен восемью попытками с задержкой; это намеренно ниже документального максимума 100, чтобы запрос не зависал бесконечно. Ошибки 401/403, отсутствие писем, некорректный JSON и сетевые ошибки обрабатываются отдельно. Код принимается только из свежего письма Epic Games после времени оплаты и с контекстом подтверждения.
+
+**Важно:** проверьте, что FunPay-страница `/orders/trade` действительно включает маркер `#N` в текст `.order-desc` для ваших лотов. Если маркер не попадает в эту область, интеграция безопасно откажет в выдаче — потребуется привязка через другой доступный атрибут заказа. Не проводите тест на реальном покупателе до проверки этого поля на тестовом заказе.
+
+Проверки:
+
+```bash
+python -m unittest discover -s tests -v
+python -m compileall -q .
+```
+
+### Проверенная покупка LZT (без Fast Buy)
+
+Автопокупка использует последовательность `GET /{item_id}` → `POST /{item_id}/check-account` → повторный `GET /{item_id}` → `POST /{item_id}/confirm-buy`. Fast Buy не вызывается. Если проверка не прошла, цена изменилась, лот исчез или API вернул ошибку — покупка отменяется.
+
+Поиск добавляет официальный фильтр `email_login_data=true`, чтобы исключить объявления без передаваемых данных почты. Это подтверждает наличие email-логина в карточке, но само по себе **не доказывает**, что внешний почтовый ящик доступен. Доступ к ящику дополнительно проверяется через Letters 2 сразу после покупки; если письма не читаются, FunPay-лот не публикуется автоматически.
+
+Настройки производительности (необязательно):
+- `LZT_SCAN_INTERVAL=45` — пауза между циклами автопоиска в секундах (минимум 15).
+- `LZT_SEARCH_PAGES=3` — максимум страниц поиска (1–3).
+- `LZT_RETRY_REQUEST_ATTEMPTS=100` — верхний предел повторов `retry_request` по требованиям документации (1–100).
+
+Сокращать `LZT_SCAN_INTERVAL` ниже 30 секунд не рекомендуется без подтверждения лимитов API для вашего аккаунта. Проверка валидности может занимать время; она намеренно выполняется до подтверждения покупки.

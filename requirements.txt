@@ -1,8 +1,10 @@
-aiogram
-requests
-beautifulsoup4
-psycopg[binary]
+# Python 3.11+ (funpay-sdk requirement)
+aiogram>=3.13,<4
+aiohttp>=3.9,<4
+requests>=2.31,<3
+beautifulsoup4>=4.12,<5
+psycopg[binary]>=3.2,<4
 funpay-sdk==0.1.2
-telethon
-
-pillow
+telethon>=1.36,<2
+Pillow>=10,<13
+lxml>=5.2,<7
