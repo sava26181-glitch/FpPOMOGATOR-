@@ -74,7 +74,7 @@ def api(method, path, retry=True, **kw):
     for attempt in range(4 if retry else 1):
         base = BASES[attempt % 2] if retry else load("lzt_base", BASES[0])
         try:
-            r = requests.request(method, base + path, headers=headers, timeout=60, **kw)
+            r = requests.request(method, base + path, headers=headers, timeout=180, **kw)
         except requests.RequestException as e:
             last = repr(e)
         else:
@@ -95,7 +95,7 @@ def api(method, path, retry=True, **kw):
             if not retry and busy:
                 for _ in range(10):
                     time.sleep(3)
-                    r = requests.request(method, base + path, headers=headers, timeout=60, **kw)
+                    r = requests.request(method, base + path, headers=headers, timeout=180, **kw)
                     data = r.json()
                     errors = data.get("errors")
                     if r.ok and not errors:
@@ -331,11 +331,15 @@ async def buy(item_id):
         s["sellers"][seller] = s["sellers"].get(seller, 0) + 1
         save("lzt_day", s)
         save("lzt_bought", load("lzt_bought", []) + [str(item_id)])
+        checked = False
         try:
-            res = await asyncio.to_thread(api, "POST", f"/{item_id}/fast-buy",
+            # сначала проверка аккаунта (деньги не списываются), потом отдельно покупка
+            await asyncio.to_thread(api, "POST", f"/{item_id}/check-account", retry=False)
+            checked = True
+            res = await asyncio.to_thread(api, "POST", f"/{item_id}/confirm-buy",
                                           retry=False, json=buy_body(item))
         except Exception as e:
-            if getattr(e, "refused", False):
+            if not checked or getattr(e, "refused", False):
                 # деньги не списаны: возвращаем лимит, но этот лот больше не берём (он в lzt_bought)
                 s = today()
                 s["spent"] = max(0, s["spent"] - price)
@@ -354,7 +358,12 @@ async def buy(item_id):
             return await _send(f"Покупка {item_id} не подтверждена: {e}\n"
                          "Проверьте заказы на LZT вручную, повторно не покупаю.")
 
-        bought = res.get("item", {})
+        bought = res.get("item") or {}
+        if not bought.get("loginData"):  # данных нет в ответе: берём из карточки аккаунта
+            try:
+                bought = (await asyncio.to_thread(api, "GET", f"/{item_id}")).get("item") or bought
+            except Exception:
+                log.exception("item after buy")
         # формат: логинEpic:пароль:почта:парольПочты
         secret = (f"{secret_text(bought.get('loginData'))}:"
                   f"{secret_text(bought.get('emailLoginData'))}")
@@ -369,7 +378,29 @@ async def buy(item_id):
         }
         save("lzt_deals", load("lzt_deals", [])[-99:] + [record])
         await _send(f"Куплен {item_id} за {price:.0f} ₽\n{secret}")
+        problem = await asyncio.to_thread(mail_problem, secret)
+        if problem:
+            button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="Всё равно выставить", callback_data=f"lztr:{item_id}")]])
+            return await _send(f"Почта аккаунта {item_id} не открылась, лот не выставляю: {problem}\n"
+                               "Проверьте почту на LZT и, если она невалидна, откройте жалобу.",
+                               reply_markup=button)
         await publish(item_id)
+
+
+def mail_problem(secret):
+    """Пробует открыть почту купленного аккаунта. None, если письма читаются."""
+    parts = secret.rsplit(":", 2)
+    if len(parts) != 3 or "@" not in parts[1]:
+        return "в данных аккаунта нет почты с паролем"
+    reason = None
+    for base in BASES:
+        try:
+            lzt_get(base, "/letters2", {"email": parts[1], "password": parts[2], "limit": 10})
+            return None
+        except Exception as e:
+            reason = str(e)[:300] if type(e) is RuntimeError else type(e).__name__
+    return reason.replace(parts[2], "***") if parts[2] else reason
 
 
 def update_deal(item_id, **changes):
