@@ -39,7 +39,9 @@ def dashboard():
 
 def lzt():
     return {"f": autobuy.filters(), "auto": autobuy.load("lzt_auto", False),
-            "day": autobuy.today(), "deals": autobuy.load("lzt_deals", [])[::-1]}
+            "day": autobuy.today(), "profit": autobuy.profit(),
+            "deals": [{k: v for k, v in d.items() if k != "secret"}
+                      for d in autobuy.load("lzt_deals", [])[::-1]]}
 
 def lzt_save(body):
     f = autobuy.filters()
@@ -51,6 +53,8 @@ def lzt_save(body):
             f[key] = [x.strip() for x in str(value).split(",") if x.strip()]
         elif kind is str:
             f[key] = str(value).strip()
+    if "extra" in body:
+        f["extra"] = {k: str(v) for k, v in body["extra"].items() if k.startswith("fields[") and v}
     autobuy.save("lzt_filters", f)
     if "auto" in body:
         autobuy.save("lzt_auto", bool(body["auto"]))
@@ -68,7 +72,7 @@ def is_owner(init_data):
 
 async def start(load_form, create_lot):
     def state():
-        return {"settings": store.settings(), "templates": store.templates()}
+        return {"settings": {k: v for k, v in store.settings().items() if k != "lzt_deals"}, "templates": store.templates()}
 
     def act(name, body):
         if name == "setting" and body["key"] in store.DEFAULTS:
@@ -87,6 +91,9 @@ async def start(load_form, create_lot):
             return dashboard()
         elif name == "lzt":
             return lzt()
+        elif name == "lzt_sold":
+            autobuy.update_deal(body["id"], sold=True)
+            return lzt()
         elif name == "lzt_save":
             return lzt_save(body)
         elif name == "lzt_find":
@@ -95,7 +102,7 @@ async def start(load_form, create_lot):
             return {"why": why, "items": [{"id": i["item_id"], "title": i.get("title", "")[:90],
                                "price": autobuy.price_of(i),
                                "skins": i.get("epicgames_fortnite_skin_count", "?")}
-                              for i in found[:15]]}
+                              for i in found[:40]]}
         elif name == "raise":
             return {"lines": features.raise_lots()}
         elif name == "reply":
@@ -116,6 +123,9 @@ async def start(load_form, create_lot):
         try:
             if request.match_info["name"] == "lzt_buy":
                 await autobuy.buy(int((await request.json())["id"]))
+                return web.json_response({"ok": True})
+            if request.match_info["name"] == "lzt_publish":
+                await autobuy.publish((await request.json())["id"])
                 return web.json_response({"ok": True})
             result = await asyncio.to_thread(act, request.match_info["name"], await request.json())
             return web.json_response(result)

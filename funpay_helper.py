@@ -132,6 +132,10 @@ async def on_message(client, m):
         sent.add(text.strip())
         await client.chats.send_message(chat_id, text)
 
+    import autobuy
+    if await autobuy.buyer_code(m.chat_id, m.text, send):
+        return
+
     if paused.get(m.chat_id, 0) > time.time():
         return
     if CALL.search(m.text):
