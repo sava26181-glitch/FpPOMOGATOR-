@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<body style="font:18px sans-serif;padding:20px;background:#111;color:#eee">
+<p id="t">Номер телефона (+7…)</p>
+<input id="v" style="width:100%;font-size:20px;padding:10px">
+<button id="b" style="margin-top:12px;font-size:20px;padding:10px 24px">Дальше</button>
+<script>
+let step="phone";
+const names={code:"Код из Telegram",password:"Пароль двухэтапной защиты",done:"Готово, закройте окно"};
+b.onclick=async()=>{
+  b.disabled=true;
+  try{
+    const r=await fetch("/tg/"+step,{method:"POST",headers:{"X-Init-Data":Telegram.WebApp.initData,"Content-Type":"application/json"},body:JSON.stringify({value:v.value})});
+    const d=await r.json();
+    if(d.error) t.textContent="Ошибка: "+d.error;
+    else{step=d.next;t.textContent=names[step];v.value="";v.type=step=="password"?"password":"text";if(step=="done"){v.hidden=b.hidden=true}}
+  }catch(e){t.textContent="Нет связи, откройте окно заново"}
+  b.disabled=false;
+};
+</script>

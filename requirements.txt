@@ -3,5 +3,6 @@ requests
 beautifulsoup4
 psycopg[binary]
 funpay-sdk==0.1.2
+telethon
 
 pillow

@@ -3,6 +3,7 @@ import asyncio, hashlib, hmac, json, logging, os, time
 from urllib.parse import parse_qsl
 from aiohttp import web
 import autobuy
+import tg_account
 import features
 import stats
 import store
@@ -73,7 +74,7 @@ def is_owner(init_data):
 
 async def start(load_form, create_lot):
     def state():
-        return {"settings": {k: v for k, v in store.settings().items() if k != "lzt_deals"}, "templates": store.templates()}
+        return {"settings": {k: v for k, v in store.settings().items() if k != "lzt_deals" and not k.startswith("tg_")}, "templates": store.templates()}
 
     def act(name, body):
         if name == "setting" and body["key"] in store.DEFAULTS:
@@ -138,7 +139,20 @@ async def start(load_form, create_lot):
     async def index(request):
         return web.FileResponse("app.html")
 
+    async def tg_page(request):
+        return web.FileResponse("tg.html")
+
+    async def tg_api(request):
+        if not is_owner(request.headers.get("X-Init-Data", "")):
+            return web.json_response({"error": "Откройте через кнопку бота"}, status=403)
+        try:
+            step = await tg_account.web_step(request.match_info["step"], await request.json())
+            return web.json_response({"next": step})
+        except Exception as e:
+            return web.json_response({"error": str(e)[:300]}, status=400)
+
     app = web.Application()
+    app.add_routes([web.get("/tg", tg_page), web.post("/tg/{step}", tg_api)])
     app.add_routes([web.get("/", index), web.post("/api/{name}", api)])
     runner = web.AppRunner(app)
     await runner.setup()
