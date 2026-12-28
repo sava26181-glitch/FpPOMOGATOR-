@@ -5,7 +5,6 @@ import logging
 import os
 import time
 from datetime import date
-
 from urllib.parse import parse_qsl, urlsplit
 
 import requests
@@ -17,22 +16,25 @@ import store
 
 log = logging.getLogger("autobuy")
 BASES = ("https://api.lzt.market", "https://prod-api.lzt.market")
-OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
-DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
-            "skins": 1, "markup": 40, "node": "", "spend": 1000, "buys": 2,
-            "seller": 1, "dry": 1, "extra": {}, "link": ""}
+OWNER = int(os.environ["OWNER_ID"])
+ALL_ORIGINS = ["personal", "resale", "stealer", "phishing", "brute", "other"]
+DEFAULTS = {
+    "pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
+    "skins": 1, "markup": 40, "node": "", "spend": 1000, "buys": 2,
+    "seller": 1, "dry": 1, "extra": {}, "link": "",
+    "origins": ALL_ORIGINS[:],
+}
 
 _buy_lock = asyncio.Lock()
 _create_lot = None
 _send = None
-_shown = set()  # что авто-режим уже показал в dry-run
+_shown = set()
 
 
 class LZTError(Exception):
     pass
 
 
-# ---------- хранилище ----------
 def load(key, default):
     data = store.settings() if callable(store.settings) else store.settings
     value = data.get(key)
@@ -46,7 +48,10 @@ def save(key, value):
 
 
 def filters():
-    return {**DEFAULTS, **load("lzt_filters", {})}
+    f = {**DEFAULTS, **load("lzt_filters", {})}
+    if not f.get("origins"):
+        f["origins"] = ALL_ORIGINS[:]
+    return f
 
 
 def today():
@@ -56,7 +61,6 @@ def today():
     return s
 
 
-# ---------- API ----------
 def api(method, path, retry=True, **kw):
     headers = {"Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}",
                "Accept": "application/json"}
@@ -80,7 +84,6 @@ def api(method, path, retry=True, **kw):
             busy = "retry_request" in str(errors)
             if not (busy or r.status_code in (404, 429) or r.status_code >= 500):
                 break
-            # retry_request означает, что операция не выполнена и её надо повторить
             if not retry and busy:
                 for _ in range(10):
                     time.sleep(3)
@@ -108,35 +111,40 @@ def cosmetic_id(name, kind):
             raise LZTError(f"Не нашёл предмет: {name} (нужно английское название)")
         cache[key] = r.json()["data"]["id"].lower()
         save("cosmetic_ids", cache)
-    return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
+    return cache[key].removeprefix("eid_")
 
 
-def link_params(link):
-    """Фильтры из ссылки сайта: названия параметров совпадают с API."""
+def safe(item, origins):
+    origin = (item.get("item_origin") or "").lower()
+    if origin == "resale":
+        sub = (item.get("resale_item_origin") or "").lower()
+        return sub in origins
+    return origin in origins
+
+
+def link_params(link, origins):
     skip = ("origin[]", "currency", "page")
     params = [p for p in parse_qsl(urlsplit(link.strip()).query) if p[0] not in skip]
     if not params:
         raise LZTError("В ссылке нет фильтров. Настройте их на lzt.market и скопируйте адрес целиком.")
-    return params + [("currency", "rub"), ("origin[]", "personal")]
+    return params + [("currency", "rub")] + [("origin[]", o) for o in origins]
 
 
 def diagnose(f):
-    """Добавляет фильтры по одному и показывает, на каком пропадают аккаунты."""
     if f["link"]:
-        params = link_params(f["link"])
-        checks = [("вся категория", [("currency", "rub")]),
-                  ("ссылка без «личный»", [p for p in params if p[0] != "origin[]"]),
-                  ("ссылка + «личный»", params)]
-        lines = []
-        for label, query in checks:
-            data = api("GET", "/epicgames", params=query)
-            count = data.get("totalItems", "нет поля")
-            lines.append(f"{label}: всего {count}, в ответе {len(data.get('items') or [])}")
-            if "items" not in data:
-                lines.append("поля ответа: " + ", ".join(data)[:200])
-            time.sleep(3)
-        return "Проверка поиска (" + load("lzt_base", BASES[0]) + "):\n" + "\n".join(lines)
-    steps = [("личные", [("currency", "rub"), ("origin[]", "personal")]),
+        params = link_params(f["link"], f["origins"])
+        found = api("GET", "/epicgames",
+                    params=[p for p in params if p[0] != "origin[]"]).get("items", [])
+        counts = {}
+        for i in found:
+            origin = i.get("item_origin", "?")
+            if origin == "resale":
+                origin = f"resale из {i.get('resale_item_origin') or 'неизвестно'}"
+            counts[origin] = counts.get(origin, 0) + 1
+        rows = [f"{k}: {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])]
+        return (f"По ссылке найдено {len(found)}, разрешённых среди них нет.\n" + "\n".join(rows)
+                if found else "По ссылке ничего нет даже без фильтра происхождения.")
+    steps = [("происхождение", [("currency", "rub")] + [("origin[]", o) for o in f["origins"]]),
              ("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
     if f["days"]:
         steps.append(("отлёга", [("daybreak", f["days"])]))
@@ -154,22 +162,25 @@ def diagnose(f):
         lines.append(f"{label}: {count}")
         if not count:
             break
-        time.sleep(3)  # лимит поиска LZT
+        time.sleep(3)
     return "Сколько аккаунтов остаётся:\n" + "\n".join(lines)
 
 
 def search(f):
+    origins = f["origins"]
     if f["link"]:
-        return api("GET", "/epicgames", params=link_params(f["link"])).get("items", [])
-    params = [("currency", "rub"), ("order_by", "price_to_up"), ("origin[]", "personal"),
-              ("pmax", f["max"]), ("smin", f["skins"])]
+        found = api("GET", "/epicgames", params=link_params(f["link"], origins)).get("items", [])
+        return [i for i in found if safe(i, origins)]
+    params = [("currency", "rub"), ("order_by", "price_to_up")]
+    params += [("origin[]", o) for o in origins]
+    params += [("pmax", f["max"]), ("smin", f["skins"])]
     if f["days"]:
         params.append(("daybreak", f["days"]))
     if f["email"] != "any":
         params.append(("change_email", f["email"]))
     params += [("pickaxe[]", cosmetic_id(n, "pickaxe")) for n in f["pickaxes"]]
     params += [("dance[]", cosmetic_id(n, "emote")) for n in f["dances"]]
-    return api("GET", "/epicgames", params=params).get("items", [])
+    return [i for i in api("GET", "/epicgames", params=params).get("items", []) if safe(i, origins)]
 
 
 def price_of(item):
@@ -180,6 +191,8 @@ def check_limits(item, f):
     s = today()
     seller = str((item.get("seller") or {}).get("user_id"))
     price = price_of(item)
+    if not safe(item, f["origins"]):
+        return "происхождение не разрешено"
     if price > f["max"]:
         return "цена выше max"
     if s["spent"] + price > f["spend"]:
@@ -199,7 +212,6 @@ def secret_text(data):
     return str(data or "—")
 
 
-# ---------- покупка ----------
 async def buy(item_id):
     async with _buy_lock:
         f = filters()
@@ -211,8 +223,6 @@ async def buy(item_id):
         sell = round(price * (1 + f["markup"] / 100))
         if f["dry"]:
             return await _send(f"DRY-RUN: купил бы {item_id} за {price:.0f} ₽, выставил бы за {sell} ₽")
-
-        # Сначала резервируем лимит: при обрыве связи деньги могли списаться.
         s = today()
         seller = str((item.get("seller") or {}).get("user_id"))
         s["spent"] += price
@@ -225,8 +235,7 @@ async def buy(item_id):
                                           retry=False, json={"price": item["price"]})
         except Exception as e:
             return await _send(f"Покупка {item_id} не подтверждена: {e}\n"
-                         "Проверьте заказы на LZT вручную, повторно не покупаю.")
-
+                               "Проверьте заказы на LZT вручную, повторно не покупаю.")
         bought = res.get("item", {})
         secret = (f"Аккаунт: {secret_text(bought.get('loginData'))}\n"
                   f"Почта: {secret_text(bought.get('emailLoginData'))}")
@@ -234,7 +243,6 @@ async def buy(item_id):
         deals.append({"id": item_id, "buy": price, "sell": sell, "date": str(date.today())})
         save("lzt_deals", deals)
         await _send(f"Куплен {item_id} за {price:.0f} ₽\n{secret}")
-
         if not f["node"]:
             return await _send(f"Раздел FunPay не задан (/node). Выставьте вручную за {sell} ₽")
         skins = bought.get("epicgames_fortnite_skin_count") or item.get("epicgames_fortnite_skin_count", "?")
@@ -245,7 +253,6 @@ async def buy(item_id):
             "описание": f"Аккаунт Fortnite. Скинов: {skins}. {items}".strip(),
             "цена": str(sell),
             "количество": "1",
-            # FunPay считает каждую строку отдельным товаром, поэтому всё в одну
             "товары": " | ".join(secret.splitlines()),
             **f["extra"],
         }
@@ -258,15 +265,17 @@ async def buy(item_id):
 
 
 def card(item):
+    origin = item.get("item_origin", "?")
+    if origin == "resale":
+        origin = f"resale/{item.get('resale_item_origin') or '?'}"
     text = (f"{item.get('title', '')[:100]}\n{price_of(item):.0f} ₽ · "
-            f"скинов: {item.get('epicgames_fortnite_skin_count', '?')}\n"
+            f"скинов: {item.get('epicgames_fortnite_skin_count', '?')} · {origin}\n"
             f"https://lzt.market/{item['item_id']}/")
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text="Купить", callback_data=f"lzt:{item['item_id']}")]])
     return text, kb
 
 
-# ---------- команды ----------
 async def set_filter(m: Message, command: CommandObject):
     cmd, arg = command.command, (command.args or "").strip()
     f = filters()
@@ -278,6 +287,19 @@ async def set_filter(m: Message, command: CommandObject):
             f[key] = [] if arg == "-" else [x.strip() for x in arg.split(",") if x.strip()]
         elif cmd == "email" and arg in ("yes", "no", "any"):
             f["email"] = arg
+        elif cmd == "origins":
+            if not arg or arg == "all":
+                f["origins"] = ALL_ORIGINS[:]
+            elif arg == "default":
+                f["origins"] = ["personal", "resale"]
+            elif arg == "none":
+                f["origins"] = []
+            else:
+                picked = [x.strip().lower() for x in arg.split(",") if x.strip()]
+                bad = [x for x in picked if x not in ALL_ORIGINS]
+                if bad:
+                    return await m.answer(f"Неизвестные origin: {bad}\nДоступно: {ALL_ORIGINS}")
+                f["origins"] = picked
         elif cmd in ("days", "max", "skins", "markup", "dry") and arg:
             f[cmd] = max(0, int(arg))
         elif cmd == "node" and arg:
@@ -287,7 +309,8 @@ async def set_filter(m: Message, command: CommandObject):
         elif cmd != "params":
             return await m.answer(
                 "Примеры: /f Leviathan Axe · /dance Floss · /email yes · /days 30 · "
-                "/max 500 · /limits 1000 2 1 · /dry 1 · «-» очищает список")
+                "/max 500 · /limits 1000 2 1 · /dry 1 · /origins stealer,phishing,brute · "
+                "/origins default · /origins all · /origins none · «-» очищает список")
     except ValueError:
         return await m.answer("Нужны числа. Например: /limits 1000 2 1")
     save("lzt_filters", f)
@@ -329,11 +352,10 @@ async def auto(m: Message, command: CommandObject):
     s = today()
     await m.answer(f"Авто: {'вкл' if load('lzt_auto', False) else 'выкл'} (/auto on|off)\n"
                    f"Сегодня: {s['spent']:.0f} ₽, покупок {s['buys']}, "
-                   f"dry={filters()['dry']}")
+                   f"dry={filters()['dry']}\nOrigins: {filters()['origins']}")
 
 
 async def lot_field(m: Message, command: CommandObject):
-    """/lotfield fields[type] значение — обязательное поле раздела (см. /fields НОМЕР)."""
     key, _, value = (command.args or "").partition(" ")
     f = filters()
     if key.startswith("fields["):
@@ -350,7 +372,7 @@ def setup(dp, create_lot):
     _create_lot = create_lot
     mine = F.from_user.id == OWNER
     dp.message.register(set_filter, Command(
-        "f", "dance", "email", "days", "max", "skins", "markup",
+        "f", "dance", "email", "origins", "days", "max", "skins", "markup",
         "node", "dry", "limits", "reset", "params"), mine)
     dp.message.register(find, Command("find"), mine)
     dp.message.register(deals, Command("deals"), mine)
@@ -371,7 +393,7 @@ async def auto_loop(send, create_lot):
                     if not seen and check_limits(item, f) is None:
                         _shown.add(item["item_id"])
                         await buy(item["item_id"])
-                        break  # не больше одной покупки за цикл
+                        break
         except Exception as e:
             log.exception("auto")
             try:
