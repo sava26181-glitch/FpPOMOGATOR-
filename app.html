@@ -10,15 +10,26 @@ input,textarea,select{width:100%;font:inherit;color:#fff;background:rgba(255,255
 input[type=checkbox]{appearance:none;width:48px;height:28px;flex:none;margin:0;padding:3px;border-radius:14px}input[type=checkbox]:before{content:"";display:block;width:20px;height:20px;border-radius:10px;background:#fff}
 input[type=checkbox]:checked{background:#fff}input[type=checkbox]:checked:before{background:#000;margin-left:20px}
 nav{position:fixed;left:16px;right:16px;bottom:16px;display:flex;padding:7px;backdrop-filter:blur(24px)}nav button{flex:1;background:none;color:#999;padding:8px 0;font-size:11px}nav .on{background:#fff;color:#000}nav b{display:block;font-size:18px}
+.g{animation:up .3s both}@keyframes up{from{opacity:0;transform:translateY(8px)}}
+button:active{transform:scale(.96)}button:disabled{opacity:.5}
+.main,nav .on,#bars i:last-child,input[type=checkbox]:checked{background:linear-gradient(135deg,#8b5cf6,#22d3ee);color:#fff}
+input[type=checkbox]:checked:before{background:#fff}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+#stats{white-space:pre-wrap;font-size:14px}
 </style></head><body>
 <section id="home"><div class="row"><div><div class="m">FpPOMOGATOR</div><h1 id="hi">Привет</h1></div><button id="online">…</button></div>
 <div class="g"><div class="m">Баланс</div><div id="balance" style="font-size:44px;font-weight:800">…</div><div class="m">Закрытые заказы за 7 дней (с момента установки)</div><div id="bars"></div></div>
+<div class="g"><div class="row"><span class="m" id="at">Статистика собирается…</span><button id="refresh">⟳ Обновить</button></div><div id="stats"></div></div>
 <div class="act"><button data-go="lot"><b>＋</b>Новый лот</button><button id="up"><b>↑</b>Поднять</button><button data-go="chats"><b>✉</b>Ответить</button></div><div class="g" id="events"></div></section>
 <section id="lot" hidden><h1>Новый лот</h1>Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button><div id="extra"></div>
 Название<input id="title">Описание<textarea id="desc"></textarea><div id="chips"></div><button id="keep">＋ Сохранить описание</button><br><br>Цена<input id="price" inputmode="decimal">Количество<input id="amount" inputmode="numeric">Товары для автовыдачи<textarea id="goods"></textarea><button class="main" id="create">Создать лот</button></section>
 <section id="chats" hidden><h1>Чаты</h1><div id="list"></div></section>
+<section id="buy" hidden><h1>Автобай</h1>
+<div class="g"><div id="day" class="m">Загрузка…</div><label class="row">Авто-режим<input type="checkbox" id="auto"></label><label class="row">Тест без покупок<input type="checkbox" id="dry"></label></div>
+<button class="main" id="find">🔍 Найти аккаунты</button><div id="found"></div>
+<div class="g">Кирки (через запятую)<input data-f="pickaxes">Эмоции<input data-f="dances">Смена почты<select data-f="email"><option value="yes">Да</option><option value="no">Нет</option><option value="any">Любая</option></select>
+<div class="two" id="nums"></div><button class="main" id="savef">Сохранить фильтры</button></div><div class="g" id="deals"></div></section>
 <section id="set" hidden><h1>Настройки</h1><div class="g" id="toggles"></div>Разделы для автоподнятия (номера через запятую)<input data-s="raise_nodes">Ваши указания для DeepSeek<textarea data-s="prompt"></textarea>База знаний<textarea data-s="knowledge" style="min-height:180px"></textarea><button class="main" id="save">Сохранить</button></section>
-<nav><button data-go="home" class="on"><b>⌂</b>Главная</button><button data-go="lot"><b>＋</b>Лот</button><button data-go="chats"><b>✉</b>Чаты</button><button data-go="set"><b>⚙</b>Настройки</button></nav>
+<nav><button data-go="home" class="on"><b>⌂</b>Главная</button><button data-go="lot"><b>＋</b>Лот</button><button data-go="buy"><b>⚡</b>Автобай</button><button data-go="chats"><b>✉</b>Чаты</button><button data-go="set"><b>⚙</b>Настройки</button></nav>
 <script>
 const tg=Telegram.WebApp,$=id=>document.getElementById(id);tg.ready();tg.expand();
 const say=t=>tg.showAlert?tg.showAlert(String(t).slice(0,250)):alert(t);
@@ -30,8 +41,10 @@ function show(s){
   $('toggles').replaceChildren(...Object.entries(names).map(([k,t])=>{const i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
     i.onchange=()=>api('setting',{key:k,value:i.checked?'1':'0'}).catch(()=>i.checked=!i.checked);return el('label',{className:'row'},t,i)}));
   document.querySelectorAll('[data-s]').forEach(i=>i.value=s.settings[i.dataset.s])}
-async function home(){const h=await api('home');$('hi').textContent='Привет, '+(h.online?h.name:'продавец');$('online').textContent=h.online?'● Онлайн':'○ Нет связи';
-  $('balance').textContent=h.balance===null?'—':h.balance+' ₽';const max=Math.max(1,...h.bars);
+async function home(name='home'){render(await api(name))}
+function render(h){try{localStorage.dash=JSON.stringify(h)}catch(e){}
+  if(h.at)$('at').textContent='Обновлено в '+new Date(h.at*1000).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});$('stats').textContent=h.stats;$('hi').textContent='Привет, '+(h.online?h.name:'продавец');$('online').textContent=h.online?'● Онлайн':'○ Нет связи';
+  $('balance').textContent=h.balance==null?'—':h.balance+' ₽';const max=Math.max(1,...h.bars);
   $('bars').replaceChildren(...h.bars.map(v=>{const i=el('i');i.style.height=Math.max(6,v/max*80)+'px';return i}));
   $('events').replaceChildren(...(h.events.length?h.events:['Пока событий нет']).map(t=>el('div',{className:'row',textContent:t})));
   $('list').replaceChildren(...(h.chats.length?h.chats.map(c=>{const i=el('input',{placeholder:'Ответить'});
@@ -39,7 +52,21 @@ async function home(){const h=await api('home');$('hi').textContent='Приве�
       el('button',{textContent:'Отправить',onclick:async()=>{if(!i.value.trim())return;await api('reply',{id:c.id,text:i.value});i.value='';say('Отправлено')}}),' ',
       el('button',{textContent:'В чёрный список',onclick:()=>tg.showConfirm('Бот перестанет отвечать этому покупателю. Продолжить?',ok=>ok&&api('block',{id:c.id}))}))}):[el('div',{className:'g',textContent:'Сообщений после запуска ещё не было'})]))}
 document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const t=b.dataset.go;document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==t);
-  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===t));if(t==='home'||t==='chats')home()});
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===t));if(t==='home'||t==='chats')home();if(t==='buy')api('lzt').then(lzt);tg.HapticFeedback?.selectionChanged()});
+const nums={max:'Макс. цена ₽',skins:'Мин. скинов',days:'Отлёга, дней',markup:'Наценка %',node:'Раздел FunPay',spend:'Лимит ₽ в день',buys:'Покупок в день',seller:'С одного продавца'};
+$('nums').append(...Object.entries(nums).map(([k,t])=>{const i=el('input',{inputMode:'numeric'});i.dataset.f=k;return el('label',{className:'m'},t,i)}));
+function lzt(d){$('day').textContent=`Сегодня: ${Math.round(d.day.spent)} ₽, покупок ${d.day.buys}`;$('auto').checked=d.auto;$('dry').checked=!!d.f.dry;
+  document.querySelectorAll('[data-f]').forEach(i=>i.value=[].concat(d.f[i.dataset.f]).join(', '));
+  $('deals').replaceChildren(el('b',{textContent:'Сделки'}),...(d.deals.length?d.deals.map(x=>el('div',{className:'row',textContent:`${x.date} · #${x.id} · ${Math.round(x.buy)} → ${x.sell} ₽`})):[el('div',{className:'m',textContent:'Покупок пока нет'})]))}
+const saveF=async body=>lzt(await api('lzt_save',body));
+const fields=()=>Object.fromEntries([...document.querySelectorAll('[data-f]')].map(i=>[i.dataset.f,i.value]));
+$('savef').onclick=async()=>{await saveF({f:fields()});say('Сохранено')};
+$('auto').onchange=e=>{const on=e.target.checked,go=()=>saveF({auto:on});if(!on)return go();tg.showConfirm('Включить авто-режим? Без режима теста он тратит деньги.',ok=>ok?go():e.target.checked=false)};
+$('dry').onchange=e=>{const on=e.target.checked,go=()=>saveF({f:{dry:on?1:0}});if(on)return go();tg.showConfirm('Выключить тест? Покупки станут настоящими.',ok=>ok?go():e.target.checked=true)};
+$('find').onclick=async()=>{const b=$('find');b.disabled=true;try{await saveF({f:fields()});const {items}=await api('lzt_find');
+  $('found').replaceChildren(...(items.length?items.map(x=>{const btn=el('button',{className:'main',textContent:`Купить за ${Math.round(x.price)} ₽`,onclick:()=>tg.showConfirm(`Купить #${x.id} за ${Math.round(x.price)} ₽?`,async ok=>{if(!ok)return;btn.disabled=true;await api('lzt_buy',{id:x.id});say('Готово. Результат в чате с ботом.');api('lzt').then(lzt)})});
+    return el('div',{className:'g'},el('b',{textContent:x.title}),el('div',{className:'m',textContent:'Скинов: '+x.skins}),btn)}):[el('div',{className:'g',textContent:'Ничего не найдено'})]))}finally{b.disabled=false}};
+$('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;try{await home('refresh')}finally{b.disabled=false}};
 $('up').onclick=async()=>say((await api('raise')).lines.join('\n'));
 $('load').onclick=async()=>{const {fields}=await api('fields',{node:$('node').value});$('extra').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).flatMap(([k,o])=>{const i=el(o?'select':'input');i.dataset.k=k;if(o)i.append(...o.map(v=>el('option',{value:v,textContent:v})));return [k.slice(7,-1),i]}))};
 $('keep').onclick=async()=>{const n=$('title').value.trim();if(!n||!$('desc').value)return say('Заполните название и описание');show(await api('template',{name:n,body:$('desc').value}))};
@@ -47,5 +74,6 @@ $('create').onclick=()=>{const lot={'раздел':$('node').value,'назван
   document.querySelectorAll('[data-k]').forEach(i=>lot[i.dataset.k]=i.value);if(!lot['раздел']||!lot['название']||!lot['цена'])return say('Заполните раздел, название и цену');
   tg.showConfirm('Создать лот за '+lot['цена']+'?',async ok=>{if(!ok)return;$('create').disabled=true;try{await api('lot',lot);say('Отправлено. Проверьте лот на FunPay.')}finally{$('create').disabled=false}})};
 $('save').onclick=async()=>{for(const i of document.querySelectorAll('[data-s]'))await api('setting',{key:i.dataset.s,value:i.value});say('Сохранено')};
+try{if(localStorage.dash)render(JSON.parse(localStorage.dash))}catch(e){}
 api('state').then(show);home();
 </script></body></html>

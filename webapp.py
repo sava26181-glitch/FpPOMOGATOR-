@@ -1,10 +1,60 @@
 """Мини-приложение: страница и API. Доступ только владельцу (проверка подписи Telegram)."""
-import asyncio, hashlib, hmac, json, os, time
+import asyncio, hashlib, hmac, json, logging, os, time
 from urllib.parse import parse_qsl
 from aiohttp import web
+import autobuy
 import features
 import stats
 import store
+
+def snapshot():
+    """Собирает статистику и кладёт в базу, чтобы панель открывалась сразу."""
+    features._cache[0] = 0
+    h = features.home()
+    old = json.loads(store.settings().get("dash_cache", "{}"))
+    cache = {"balance": h["balance"] or old.get("balance"), "bars": h["bars"], "at": int(time.time())}
+    try:
+        cache["stats"] = stats.report()
+    except Exception:
+        logging.exception("stats")
+        cache["stats"] = old.get("stats", "")
+    store.set_setting("dash_cache", json.dumps(cache, ensure_ascii=False))
+
+async def refresh_loop():
+    while True:
+        try:
+            await asyncio.to_thread(snapshot)
+        except Exception:
+            logging.exception("snapshot")
+        await asyncio.sleep(300)
+
+def dashboard():
+    import funpay_helper
+    status = funpay_helper.STATUS["аккаунт"]
+    return {"balance": None, "bars": [0] * 7, "stats": "", "at": 0,
+            **json.loads(store.settings().get("dash_cache", "{}")),
+            "name": status.split(" (")[0], "online": status != "не подключён",
+            "events": features.EVENTS,
+            "chats": [{"id": str(k), **v} for k, v in reversed(list(features.CHATS.items()))][:15]}
+
+def lzt():
+    return {"f": autobuy.filters(), "auto": autobuy.load("lzt_auto", False),
+            "day": autobuy.today(), "deals": autobuy.load("lzt_deals", [])[::-1]}
+
+def lzt_save(body):
+    f = autobuy.filters()
+    for key, value in body.get("f", {}).items():
+        kind = type(autobuy.DEFAULTS.get(key))
+        if kind is int:
+            f[key] = max(0, int(value or 0))
+        elif kind is list:
+            f[key] = [x.strip() for x in str(value).split(",") if x.strip()]
+        elif kind is str:
+            f[key] = str(value).strip()
+    autobuy.save("lzt_filters", f)
+    if "auto" in body:
+        autobuy.save("lzt_auto", bool(body["auto"]))
+    return lzt()
 
 def is_owner(init_data):
     data = dict(parse_qsl(init_data))
@@ -31,7 +81,19 @@ async def start(load_form, create_lot):
             data, options = load_form(int(body["node"]))
             return {"fields": {k: options.get(k) for k in data if k.startswith("fields[")}}
         elif name == "home":
-            return features.home()
+            return dashboard()
+        elif name == "refresh":
+            snapshot()
+            return dashboard()
+        elif name == "lzt":
+            return lzt()
+        elif name == "lzt_save":
+            return lzt_save(body)
+        elif name == "lzt_find":
+            return {"items": [{"id": i["item_id"], "title": i.get("title", "")[:90],
+                               "price": autobuy.price_of(i),
+                               "skins": i.get("epicgames_fortnite_skin_count", "?")}
+                              for i in autobuy.search(autobuy.filters())[:15]]}
         elif name == "raise":
             return {"lines": features.raise_lots()}
         elif name == "reply":
@@ -50,6 +112,9 @@ async def start(load_form, create_lot):
         if not is_owner(request.headers.get("X-Init-Data", "")):
             return web.json_response({"error": "Откройте приложение через кнопку бота"}, status=403)
         try:
+            if request.match_info["name"] == "lzt_buy":
+                await autobuy.buy(int((await request.json())["id"]))
+                return web.json_response({"ok": True})
             result = await asyncio.to_thread(act, request.match_info["name"], await request.json())
             return web.json_response(result)
         except Exception as e:
@@ -63,3 +128,5 @@ async def start(load_form, create_lot):
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000"))).start()
+    global _refresh
+    _refresh = asyncio.create_task(refresh_loop())
