@@ -107,7 +107,7 @@ def raise_lots():
     return result or ["Укажите номера разделов в настройках"]
 
 async def loop():
-    reported, tick = None, 0
+    tick = 0
     while True:
         try:
             cfg = await asyncio.to_thread(store.settings)
@@ -115,10 +115,12 @@ async def loop():
                 for line in await asyncio.to_thread(raise_lots):
                     event("Поднятие " + line)
             now = datetime.now(timezone(timedelta(hours=5)))
-            if cfg["report"] == "1" and now.hour == 21 and reported != today():
+            if cfg["report"] == "1" and now.hour == 21 and cfg.get("reported") != today():
                 import funpay_helper
-                await asyncio.to_thread(funpay_helper.notify, f"Продажи за сегодня: {cfg.get('sales:' + today(), 0)} ₽")
-                reported = today()
+                # отметка в базе: перезапуск сервера не отправит отчёт второй раз
+                await asyncio.to_thread(store.set_setting, "reported", today())
+                total = float(cfg.get("sales:" + today(), 0))
+                await asyncio.to_thread(funpay_helper.notify, f"Продажи за сегодня: {total:g} ₽")
         except Exception:
             logging.exception("Ошибка фоновых задач")
         tick += 1

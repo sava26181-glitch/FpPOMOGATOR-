@@ -39,6 +39,8 @@ DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500
 _buy_lock = asyncio.Lock()
 _publish_lock = asyncio.Lock()
 _create_lot = None
+_load_form = None   # проверка формы лота до загрузки картинок
+_lot_exists = None  # есть ли уже такой лот на FunPay
 _send = None  # задаётся при запуске в funpay_lot_bot.main
 _shown = set()  # что авто-режим уже показал в dry-run
 _background_tasks = set()  # удерживаем фоновые покупки до завершения
@@ -244,16 +246,14 @@ def images(item_id):
         except Exception:
             log.warning("коллажи не получились для %s; использую изображения LZT", item_id,
                         exc_info=True)
-    result = []
-    for kind in ("skins", "pickaxes"):
+    def fetch(kind):
         try:
-            data = api("GET", f"/{item_id}/image", retry=False, params={"type": kind})
-            encoded = data.get("base64")
-            if encoded:
-                result.append(base64.b64decode(encoded.split(",")[-1]))
+            encoded = api("GET", f"/{item_id}/image", retry=False, params={"type": kind}).get("base64")
+            return base64.b64decode(encoded.split(",")[-1]) if encoded else None
         except Exception:
             log.warning("нет картинки %s для %s", kind, item_id)
-    return result
+    with ThreadPoolExecutor(2) as pool:  # обе сразу: вдвое быстрее
+        return [x for x in pool.map(fetch, ("skins", "pickaxes")) if x]
 
 
 def upload_images(pictures):
@@ -579,62 +579,101 @@ def lot_data(d, f):
     }
 
 
+_publishing = set()  # лоты, которые выставляются прямо сейчас
+
+
+def retry_button(item_id):
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Выставить ещё раз", callback_data=f"lztr:{item_id}")]])
+
+
+def start_publish(item_id):
+    """Публикация в фоне: Mini App не ждёт её окончания. False, если лот уже выставляется."""
+    if str(item_id) in _publishing:
+        return False
+    task = asyncio.create_task(publish(item_id), name=f"publish-{item_id}")
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return True
+
+
 async def publish(item_id):
-    """Создаёт лот по сохранённой сделке. Можно повторять, пока не выйдет."""
-    async with _publish_lock:
-        f = filters()
-        d = next((x for x in load("lzt_deals", []) if str(x["id"]) == str(item_id)), None)
-        if not d or not d.get("secret"):
-            return await _send(f"Нет сохранённых данных по сделке {item_id}")
-        if d.get("listed"):
-            return await _send(f"Лот по {item_id} уже выставлен")
-        retry = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="Выставить ещё раз", callback_data=f"lztr:{item_id}")]])
-        if not f["node"]:
-            return await _send("Не задан раздел FunPay", reply_markup=retry)
-        if d["secret"].startswith("—"):  # после покупки LZT не отдал данные входа
-            try:
-                item = (await asyncio.to_thread(api, "GET", f"/{item_id}")).get("item") or {}
-            except Exception as e:
-                return await _send(f"Нет данных аккаунта {item_id}: {e}"[:4000], reply_markup=retry)
-            if not item.get("loginData"):
-                return await _send(f"LZT не отдаёт данные аккаунта {item_id}, лот не выставляю", reply_markup=retry)
-            d["secret"] = account_secret(item)
-            update_deal(item_id, secret=d["secret"])
+    """Создаёт лот по сохранённой сделке. Всегда заканчивается сообщением о результате."""
+    key = str(item_id)
+    if key in _publishing:
+        return await _send(f"Лот {item_id} уже выставляется, дождитесь результата")
+    _publishing.add(key)
+    try:
+        async with _publish_lock:
+            await asyncio.to_thread(update_deal, item_id, publishing=True)
+            await _publish(item_id)
+    except Exception as e:
+        log.exception("publish")
+        await _send(f"Не смог выставить лот {item_id}: {e or type(e).__name__}"[:4000], reply_markup=retry_button(item_id))
+    finally:
+        _publishing.discard(key)
+    await asyncio.to_thread(update_deal, item_id, publishing=False)
+
+
+async def _publish(item_id):
+    f = filters()
+    d = next((x for x in load("lzt_deals", []) if str(x["id"]) == str(item_id)), None)
+    if not d or not d.get("secret"):
+        return await _send(f"Нет сохранённых данных по сделке {item_id}")
+    if d.get("listed"):
+        return await _send(f"Лот по {item_id} уже выставлен")
+    if not f["node"]:
+        raise RuntimeError("не задан раздел FunPay")
+    await _send(f"Готовлю публикацию лота {item_id}…")
+    if d["secret"].startswith("—"):  # после покупки LZT не отдал данные входа
+        item = (await asyncio.to_thread(api, "GET", f"/{item_id}")).get("item") or {}
+        if not item.get("loginData"):
+            raise RuntimeError("LZT не отдаёт данные аккаунта")
+        d["secret"] = account_secret(item)
+        update_deal(item_id, secret=d["secret"])
+    d["gold"] = checker.LAST.get(str(item_id), [])
+    if d.get("tag"):  # прошлая попытка могла создать лот, хотя ответ не дошёл
         try:
-            await _send(f"Готовлю публикацию лота {item_id}…")
-            # Изображения необязательны: таймаут не должен блокировать продажу.
-            try:
-                pictures = await asyncio.wait_for(asyncio.to_thread(images, item_id), timeout=42)
-            except asyncio.TimeoutError:
-                log.warning("image preparation timed out for %s; publishing without images", item_id)
-                pictures = []
-            except Exception:
-                log.warning("image preparation failed for %s; publishing without images", item_id,
-                            exc_info=True)
-                pictures = []
-            if not d.get("tag"):  # короткая метка: по ней находим продажу
-                number = load("lzt_tag", 0) + 1
-                save("lzt_tag", number)
-                d["tag"] = f"[L{number}]"  # не #N: так обозначается ID почты
-                update_deal(item_id, tag=d["tag"])
-            d["gold"] = checker.LAST.get(str(item_id), [])
-            lot = lot_data(d, f)
-            try:
-                ids = await asyncio.wait_for(asyncio.to_thread(upload_images, pictures), timeout=38) if pictures else []
-            except (Exception, asyncio.TimeoutError):
-                log.warning("image upload failed/timed out for %s; publishing without images", item_id,
-                            exc_info=True)
-                ids = []
-            if ids:
-                lot["fields[images]"] = ",".join(ids)
-            # Создание лота — критический шаг; HTTP внутри create_lot ограничен 20 сек.
-            await asyncio.wait_for(asyncio.to_thread(_create_lot, lot), timeout=68)
+            exists = await asyncio.wait_for(asyncio.to_thread(_lot_exists, f["node"], f"{emoji(d['tag'])} {d['tag']}"), 45)
         except Exception as e:
-            log.exception("create_lot")
-            return await _send(f"Не смог выставить лот: {e}"[:4000], reply_markup=retry)
-        update_deal(item_id, listed=True)
-        await _send(f"Лот отправлен: {d['sell']} ₽, картинок {len(ids)} из {len(pictures)}. Проверьте его.")
+            log.warning("список лотов не прочитан: %s", type(e).__name__)
+            exists = False
+        if exists:
+            update_deal(item_id, listed=True)
+            return await _send(f"Лот {item_id} уже есть на FunPay, отметил его выставленным")
+    if not str(d.get("tag") or "").startswith("[L"):  # короткая метка: по ней находим продажу
+        number = load("lzt_tag", 0) + 1
+        save("lzt_tag", number)
+        d["tag"] = f"[L{number}]"  # не #N: так обозначается ID почты
+        update_deal(item_id, tag=d["tag"])
+    # Сначала форма: если FunPay её не открывает, причина видна сразу, без ожидания картинок.
+    await asyncio.wait_for(asyncio.to_thread(_load_form, f["node"]), timeout=100)
+    pictures, ids = [], []
+    try:  # картинки необязательны и не должны задерживать продажу
+        pictures = await asyncio.wait_for(asyncio.to_thread(images, item_id), timeout=35)
+        if pictures:
+            ids = await asyncio.wait_for(asyncio.to_thread(upload_images, pictures), timeout=40)
+    except Exception as e:
+        log.warning("картинки для %s не готовы (%s), выставляю без них", item_id, type(e).__name__)
+    lot = lot_data(d, f)
+    if ids:
+        lot["fields[images]"] = ",".join(ids)
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_create_lot, lot), timeout=180)
+    except asyncio.TimeoutError:
+        raise RuntimeError("FunPay не ответил за 3 минуты. Проверьте свои лоты перед повтором") from None
+    update_deal(item_id, listed=True)
+    await _send(f"Лот {item_id} выставлен: {d['sell']} ₽, картинок {len(ids)} из {len(pictures)}.")
+
+
+async def report_interrupted():
+    """Публикации, которые оборвал перезапуск сервера: сообщаем, а не молчим."""
+    for d in load("lzt_deals", []):
+        if d.get("publishing"):
+            await asyncio.to_thread(update_deal, d["id"], publishing=False)
+            if not d.get("listed"):
+                await _send(f"Сервер перезапустился, пока выставлялся лот {d['id']}. Повторите публикацию.",
+                            reply_markup=retry_button(d["id"]))
 
 
 def match_deal(title, description=""):
@@ -763,7 +802,6 @@ async def buyer_code(chat_id, text, reply, author_id=None):
 
 
 async def sales_loop():
-    reminded = None
     while True:
         try:
             for line in await asyncio.to_thread(check_sales):
@@ -771,8 +809,8 @@ async def sales_loop():
             # вывод не автоматизируем: только напоминание со ссылкой
             balance = json.loads(store.settings().get("dash_cache", "{}")).get("balance")
             limit = load("lzt_withdraw", 1000)
-            if balance and limit and float(balance) >= limit and reminded != date.today():
-                reminded = date.today()
+            if balance and limit and float(balance) >= limit and load("withdraw_reminded", "") != features.today():
+                save("withdraw_reminded", features.today())  # в базе: перезапуск не повторит напоминание
                 await _send(f"Баланс {balance} ₽, можно вывести: https://funpay.com/account/balance")
         except Exception:
             log.exception("sales")
@@ -1024,6 +1062,10 @@ async def auto_loop(send_plain, create_lot):
 
     _send, _create_lot = send, create_lot
     sales = asyncio.create_task(sales_loop())  # ссылка держит задачу живой
+    try:
+        await report_interrupted()
+    except Exception:
+        log.exception("прерванные публикации")
     while True:
         try:
             if load("lzt_auto", False):

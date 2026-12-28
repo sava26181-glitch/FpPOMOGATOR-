@@ -142,8 +142,8 @@ async def start(load_form, create_lot):
                                           "message": "Покупка запущена. Этапы и результат придут в Telegram."},
                                          status=202)
             if request.match_info["name"] == "lzt_publish":
-                await autobuy.publish((await request.json())["id"])
-                return web.json_response({"ok": True})
+                started = autobuy.start_publish((await request.json())["id"])
+                return web.json_response({"ok": True, "started": started}, status=202)
             result = await asyncio.to_thread(act, request.match_info["name"], await request.json())
             return web.json_response(result)
         except Exception as e:
@@ -170,7 +170,7 @@ async def start(load_form, create_lot):
 
     app = web.Application()
     app.add_routes([web.get("/tg", tg_page), web.post("/tg/{step}", tg_api)])
-    app.add_routes([web.get("/", index), web.get("/healthz", health), web.post("/api/{name}", api)])
+    app.add_routes([web.get("/", index), web.get("/healthz", health), web.static("/static", HERE / "static"), web.post("/api/{name}", api)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000"))).start()

@@ -1,20 +1,36 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Вход в Telegram</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<body style="font:18px sans-serif;padding:20px;background:#111;color:#eee">
-<p id="t">Номер телефона (+7…)</p>
-<input id="v" style="width:100%;font-size:20px;padding:10px">
-<button id="b" style="margin-top:12px;font-size:20px;padding:10px 24px">Дальше</button>
+<link rel="stylesheet" href="/static/ui.css">
+<style>
+.stage{height:220px;background:var(--blue);overflow:hidden;position:relative}
+.stage img{position:absolute;left:50%;top:18px;width:270px;transform:translateX(-50%)}
+main{max-width:480px;margin:auto;padding:24px 18px}
+form>*+*{margin-top:16px}
+#error{color:var(--pink);font-weight:600}
+</style></head>
+<body>
+<div class="stage"><img src="/static/miku.webp" alt=""></div>
+<main><form id="form">
+  <h1 id="head">Вход по номеру</h1>
+  <label class="f"><span id="t">Номер телефона с кодом страны</span><input id="v" type="tel" autocomplete="off" placeholder="+7…" required></label>
+  <p id="error" role="alert" hidden></p>
+  <button class="go" id="b">Получить код</button>
+</form></main>
 <script>
-let step="phone";
-const names={code:"Код из Telegram",password:"Пароль двухэтапной защиты",done:"Готово, закройте окно"};
-b.onclick=async()=>{
-  b.disabled=true;
+const $=id=>document.getElementById(id);let step="phone";
+try{Telegram.WebApp.ready();Telegram.WebApp.setHeaderColor("#2450ff")}catch(e){}
+const steps={code:["Код из Telegram","Введите код, который пришёл в Telegram","text","Войти"],password:["Двухэтапная защита","Введите облачный пароль","password","Войти"]};
+$("form").onsubmit=async e=>{
+  e.preventDefault();$("b").disabled=true;$("error").hidden=true;
   try{
-    const r=await fetch("/tg/"+step,{method:"POST",headers:{"X-Init-Data":Telegram.WebApp.initData,"Content-Type":"application/json"},body:JSON.stringify({value:v.value})});
+    const r=await fetch("/tg/"+step,{method:"POST",headers:{"X-Init-Data":Telegram.WebApp.initData,"Content-Type":"application/json"},body:JSON.stringify({value:$("v").value})});
     const d=await r.json();
-    if(d.error) t.textContent="Ошибка: "+d.error;
-    else{step=d.next;t.textContent=names[step];v.value="";v.type=step=="password"?"password":"text";if(step=="done"){v.hidden=b.hidden=true}}
-  }catch(e){t.textContent="Нет связи, откройте окно заново"}
-  b.disabled=false;
-};
-</script>
+    if(d.error)throw new Error(d.error);
+    step=d.next;$("v").value="";
+    if(step==="done"){$("form").replaceChildren(Object.assign(document.createElement("h1"),{textContent:"Вы вошли"}),Object.assign(document.createElement("p"),{textContent:"Окно можно закрыть."}));return}
+    const [head,text,type,button]=steps[step];$("head").textContent=head;$("t").textContent=text;$("v").type=type;$("v").placeholder="";$("b").textContent=button;$("v").focus()
+  }catch(x){$("error").textContent=x instanceof TypeError||x instanceof SyntaxError?"Нет связи с сервером. Повторите попытку.":x.message;$("error").hidden=false}
+  $("b").disabled=false};
+</script></body></html>

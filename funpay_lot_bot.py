@@ -4,7 +4,7 @@ Telegram-бот: создаёт лоты FunPay из сообщения.
 Переменные окружения: BOT_TOKEN, GOLDEN_KEY, OWNER_ID (ваш Telegram ID)
 Запуск:     python funpay_lot_bot.py
 """
-import asyncio, json, logging, os
+import asyncio, logging, os, re, time
 
 REQUIRED = ("BOT_TOKEN", "OWNER_ID", "GOLDEN_KEY", "DATABASE_URL", "LZT_TOKEN")
 if __name__ == "__main__":  # до остальных импортов: им эти переменные нужны сразу
@@ -24,15 +24,12 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 import funpay_helper
+from funpay_chat import Account
 import orders
 from redact import setup_logging
 
 BASE = "https://funpay.com"
 OWNER = int(os.environ["OWNER_ID"])
-
-session = requests.Session()
-session.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36"
-session.cookies.set("golden_key", os.environ["GOLDEN_KEY"], domain="funpay.com")
 
 # русское название строки -> поле формы FunPay
 ALIASES = {
@@ -41,16 +38,69 @@ ALIASES = {
     "цена": "price", "количество": "amount", "сообщение": "fields[payment_msg][ru]",
 }
 
-def get_page(url):
-    r = session.get(BASE + url, timeout=20)
-    r.raise_for_status()
-    return BeautifulSoup(r.text, "html.parser")
+def connect():
+    """Новое подключение к FunPay: то же, через которое бот читает заказы и пишет в чат."""
+    return Account(funpay_helper.golden_key(), funpay_helper.UA)
 
-def load_form(node):
+def get_page(url, acc=None):
+    return (acc or connect()).page(url)
+
+def page_reason(soup):
+    """Что сам FunPay написал на странице вместо формы."""
+    texts = []
+    for node in soup.select("p.lead, .alert, .page-content h1, h1"):
+        text = node.get_text(" ", strip=True)
+        if text and text not in texts:
+            texts.append(text)
+    if not texts and soup.title:
+        texts.append(soup.title.get_text(" ", strip=True))
+    return " / ".join(texts)[:300]
+
+def find_form(soup):
+    return (soup.select_one("form.form-offer-editor") or soup.select_one("form[action*='offerSave']")
+            or next((f for f in soup.select("form") if f.select_one("[name=node_id]")
+                     and f.select_one("[name^='fields[']")), None))
+
+def offer_form(acc, node):
+    """Форма нового лота. Чтение можно безопасно повторить: лот при этом не создаётся."""
+    node = str(node).strip()
+    if not node.isdigit():
+        raise ValueError(f"Неверный номер раздела FunPay: {node!r}. Нужны только цифры, например 248")
+    path, reason = f"/lots/offerEdit?node={node}", ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2 * attempt)
+        try:
+            soup = acc.page(path)
+            form = find_form(soup)
+            if form is None:
+                reason = page_reason(soup)
+                # тот же адрес FunPay умеет отдавать и как JSON {"html": ...}
+                r = acc.http.get(BASE + path, timeout=20, headers={"x-requested-with": "XMLHttpRequest"})
+                try:
+                    html = r.json().get("html") or ""
+                except (ValueError, AttributeError):
+                    html = r.text
+                part = BeautifulSoup(html, "html.parser")
+                form = find_form(part)
+                reason = reason or page_reason(part)
+            if form is not None:
+                return form
+        except requests.HTTPError as exc:
+            code = exc.response.status_code
+            if code == 404:
+                raise ValueError(f"FunPay не нашёл раздел {node}. Проверьте номер раздела") from None
+            reason = f"FunPay ответил HTTP {code}"
+            if code < 500 and code != 429:
+                break
+        except requests.RequestException as exc:
+            reason = f"нет связи с FunPay ({type(exc).__name__})"
+    raise ValueError(f"FunPay не открыл форму лота для раздела {node}. "
+                     f"Ответ FunPay: {reason or 'страница без пояснения'}")
+
+def load_form(node, acc=None):
     """Возвращает (поля формы, варианты выпадающих списков)."""
-    form = get_page(f"/lots/offerEdit?node={node}").select_one("form.form-offer-editor")
-    if form is None:
-        raise ValueError("Форма не найдена: проверьте golden_key и номер раздела.")
+    form = offer_form(acc or connect(), node)
     data, options = {}, {}
     for el in form.select("input[name], textarea[name], select[name]"):
         name = el["name"]
@@ -80,11 +130,23 @@ def parse(text):
             result[key] += "\n" + line
     return {k: v.strip() for k, v in result.items()}
 
+def find_offer(acc, node, title):
+    """Есть ли среди своих лотов раздела такой: защита от дубля после обрыва связи."""
+    clean = lambda x: re.sub(r"[\s\ufe0f]+", " ", x).strip()
+    wanted = re.compile(re.escape(clean(title)) + r"(?!\d)")  # метка #7 не должна найти #70
+    rows = acc.page(f"/lots/{node}/trade").select("a.tc-item, .tc-item")
+    return any(wanted.search(clean(row.get_text(" "))) for row in rows)
+
+def error_text(answer):
+    """Ошибки формы: FunPay присылает их словарём или списком пар «поле, текст»."""
+    errors = answer.get("errors") or []
+    pairs = errors.items() if isinstance(errors, dict) else errors
+    lines = [f"{p[0]}: {p[1]}" if isinstance(p, (list, tuple)) and len(p) == 2 else str(p) for p in pairs]
+    return "; ".join(lines) or str(answer.get("msg") or answer.get("error"))
+
 def create_lot(lot):
-    node = lot["раздел"]
-    home = get_page("/")
-    header_csrf = json.loads(home.body["data-app-data"])["csrf-token"]
-    data, _ = load_form(node)  # свежий csrf_token формы
+    node, acc = str(lot["раздел"]).strip(), connect()
+    data, _ = load_form(node, acc)  # свежий csrf_token формы
     for key, value in lot.items():
         if key not in ("раздел", "товары"):
             data[ALIASES.get(key, key)] = value
@@ -92,15 +154,29 @@ def create_lot(lot):
         data["auto_delivery"] = "on"
         data["secrets"] = lot["товары"]
     data.update({"offer_id": "0", "node_id": node, "active": "on"})
-    r = session.post(BASE + "/lots/offerSave", data=data, timeout=20, headers={
-        "x-requested-with": "XMLHttpRequest", "x-csrf-token": header_csrf})
-    r.raise_for_status()
-    try:
+    problem = None
+    try:  # создание не повторяем: иначе на FunPay появятся два одинаковых лота
+        r = acc.http.post(BASE + "/lots/offerSave", data=data, timeout=40, headers={
+            "x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
+            "referer": f"{BASE}/lots/offerEdit?node={node}"})
+        r.raise_for_status()
         answer = r.json()
-    except ValueError:
-        raise ValueError("FunPay ответил не JSON. Проверьте, не появился ли лот, прежде чем повторять") from None
+        if not isinstance(answer, dict):
+            raise ValueError
+    except (requests.RequestException, ValueError) as exc:
+        problem = type(exc).__name__
+    if problem:  # ответ не дошёл, но лот мог появиться
+        try:
+            if find_offer(acc, node, lot["название"]):
+                return
+        except Exception:
+            logging.warning("не удалось проверить список лотов")
+        raise ValueError(f"FunPay не подтвердил создание лота ({problem}). Проверьте свои лоты перед повтором")
     if answer.get("error") or answer.get("errors"):
-        raise ValueError(f"FunPay отклонил лот: {answer.get('errors') or answer.get('msg') or answer.get('error')}")
+        raise ValueError(f"FunPay отклонил лот: {error_text(answer)}")
+
+def lot_exists(node, title):
+    return find_offer(connect(), str(node).strip(), title)
 
 dp = Dispatcher()
 pending = {}
@@ -238,7 +314,7 @@ async def main():
     orders.init()
     bot = Bot(os.environ["BOT_TOKEN"])
     # до запуска панели: покупку можно начать сразу после открытия Mini App
-    autobuy._create_lot = create_lot
+    autobuy._create_lot, autobuy._load_form, autobuy._lot_exists = create_lot, load_form, lot_exists
     autobuy._send = lambda t, **kw: bot.send_message(OWNER, t[:4000], **kw)
     await webapp.start(load_form, create_lot)
     url = os.getenv("RENDER_EXTERNAL_URL")

@@ -1,103 +1,399 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="https://telegram.org/js/telegram-web-app.js"></script><style>
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#3a3a3a,transparent 45%) fixed,radial-gradient(circle at 0 70%,#1f1f1f,transparent 50%) fixed,#000;color:#fff;font:15px system-ui,sans-serif;padding:22px 18px 110px}
-.g,nav{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.13);border-top-color:rgba(255,255,255,.34);border-radius:28px;box-shadow:0 14px 30px rgba(0,0,0,.5)}
-.g{padding:18px;margin-bottom:12px}h1{font-size:28px;margin:0 0 16px}.m{color:#a0a0a0;font-size:13px}.row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0}
-button{font:inherit;color:#fff;background:rgba(255,255,255,.1);border:0;border-radius:20px;padding:12px 16px}.main{width:100%;background:#fff;color:#000;font-weight:700;margin-bottom:12px}
-input,textarea,select{width:100%;font:inherit;color:#fff;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:15px;margin:6px 0 12px}option{color:#000}textarea{min-height:100px}
-.act{display:flex;gap:10px;margin-bottom:12px}.act button{flex:1;height:92px;border-radius:28px;font-size:12px}.act b{display:block;font-size:24px}
-#bars{display:flex;align-items:flex-end;gap:8px;height:80px}#bars i{flex:1;border-radius:8px;background:#444}#bars i:last-child{background:#fff}
-input[type=checkbox]{appearance:none;width:48px;height:28px;flex:none;margin:0;padding:3px;border-radius:14px}input[type=checkbox]:before{content:"";display:block;width:20px;height:20px;border-radius:10px;background:#fff}
-input[type=checkbox]:checked{background:#fff}input[type=checkbox]:checked:before{background:#000;margin-left:20px}
-nav{position:fixed;left:16px;right:16px;bottom:16px;display:flex;padding:7px;backdrop-filter:blur(24px)}nav button{flex:1;background:none;color:#999;padding:8px 0;font-size:11px}nav .on{background:#fff;color:#000}nav b{display:block;font-size:18px}
-.g{animation:up .3s both}@keyframes up{from{opacity:0;transform:translateY(8px)}}
-button:active{transform:scale(.96)}button:disabled{opacity:.5}
-.main,nav .on,#bars i:last-child,input[type=checkbox]:checked{background:linear-gradient(135deg,#8b5cf6,#22d3ee);color:#fff}
-input[type=checkbox]:checked:before{background:#fff}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
-#stats{white-space:pre-wrap;font-size:14px}
-svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-4px;margin-right:6px}
-body{background:radial-gradient(circle at 90% 0,#2a1f55,transparent 45%) fixed,#08080c}
-.g,nav{background:#14141c;border:1px solid #262633;border-radius:22px;box-shadow:none}nav{background:rgba(20,20,28,.92)}
-button,input,textarea,select{border-radius:14px}button{background:#1d1d29;border:1px solid #2e2e40}
-.main{border:0;padding:15px}.act button{height:80px;border-radius:18px;background:#14141c}
-.act svg,nav svg{display:block;margin:0 auto 6px;width:24px;height:24px}.act svg{color:#8b9cf6}nav button{border:0}
-h3{font-size:15px;margin:16px 0 8px}.two{gap:10px}.tile{background:#1b1b26;border-radius:14px;padding:12px}.tile b{display:block;font-size:20px;margin:4px 0}
-.item{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid #262633;font-size:13px}
-#online{white-space:nowrap;font-size:13px;padding:8px 14px;border-radius:99px}#hi{font-size:24px}#bars{height:44px}
-</style></head><body>
-<section id="home"><div class="row"><div><div class="m">FpPOMOGATOR</div><h1 id="hi">Привет</h1></div><button id="online">…</button></div>
-<div class="g"><div class="m">Баланс</div><div id="balance" style="font-size:44px;font-weight:800">…</div><div class="m">Закрытые заказы за 7 дней (с момента установки)</div><div id="bars"></div></div>
-<div class="act"><button data-go="lot"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Новый лот</button><button id="up"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>Поднять</button><button data-go="chats"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Ответить</button></div>
-<div class="g"><div class="row"><span class="m" id="at">Статистика собирается…</span><button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5"/></svg>Обновить</button></div><div id="stats"></div></div>
-<div class="g" id="events"></div></section>
-<section id="lot" hidden><h1>Новый лот</h1>Номер раздела<input id="node" inputmode="numeric"><button class="main" id="load">Загрузить поля</button><div id="extra"></div>
-Название<input id="title">Описание<textarea id="desc"></textarea><div id="chips"></div><button id="keep">Сохранить описание</button><br><br>Цена<input id="price" inputmode="decimal">Количество<input id="amount" inputmode="numeric">Товары для автовыдачи<textarea id="goods"></textarea><button class="main" id="create">Создать лот</button></section>
-<section id="chats" hidden><h1>Чаты</h1><div id="list"></div></section>
-<section id="buy" hidden><h1>Автобай</h1>
-<div class="g"><div id="day" class="m">Загрузка…</div><label class="row">Авто-режим<input type="checkbox" id="auto"></label><label class="row">Тест без покупок<input type="checkbox" id="dry"></label></div>
-<button class="main" id="find"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"/></svg>Найти аккаунты</button><div id="found"></div>
-<div class="g">Ссылка с lzt.market (поля ниже дорабатывают её: заполненное заменяет или добавляет фильтр)<input data-f="link" placeholder="https://lzt.market/fortnite?..."><div class="m">Настройте фильтры на сайте и скопируйте адрес. Лимиты цены и покупок действуют как обычно.</div></div>
-<div class="g">Кирки (через запятую)<input data-f="pickaxes">Эмоции<input data-f="dances">Смена почты<select data-f="email"><option value="yes">Да</option><option value="no">Нет</option><option value="any">Любая</option></select>
-<div class="two" id="nums"></div></div><div class="g"><h3>Перепродажа на FunPay</h3><div class="m">На поиск не влияет: куда и с какой наценкой выставлять купленное.</div><div class="two" id="sale"></div><button id="lf">Поля раздела</button><div id="lfields"></div><button class="main" id="savef">Сохранить фильтры</button></div><div class="g" id="deals"></div></section>
-<section id="set" hidden><h1>Настройки</h1><div class="g" id="toggles"></div>Разделы для автоподнятия (номера через запятую)<input data-s="raise_nodes">Ваши указания для DeepSeek<textarea data-s="prompt"></textarea>База знаний<textarea data-s="knowledge" style="min-height:180px"></textarea><button class="main" id="save">Сохранить</button></section>
-<nav><button data-go="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>Главная</button><button data-go="lot"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Лот</button><button data-go="buy"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 10-13h-7z"/></svg>Автобай</button><button data-go="chats"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Чаты</button><button data-go="set"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg>Настройки</button></nav>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>FpPOMOGATOR</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="/static/ui.css">
+<style>
+body{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+main{max-width:620px;margin:auto}
+section{padding:22px 18px 0}
+section>h1{margin-bottom:18px}
+
+/* Главная: график продаж и есть сцена, Мику стоит на столбике выбранного дня */
+#home{padding-top:0}
+.stage{position:relative;margin:0 -18px;padding:18px 18px 0;height:452px;background:var(--blue);overflow:hidden}
+.stage:before,.stage:after{content:"";position:absolute;top:-60px;height:640px;width:150px;background:#3a64ff;transform:skewX(-20deg)}
+.stage:before{right:-10px}.stage:after{right:190px;width:46px}
+.stage>*{position:relative;z-index:1}
+.stage .row{display:flex;justify-content:space-between;gap:12px;font-weight:600}
+.stage .row>:first-child{min-width:0;overflow-wrap:anywhere}
+.state{flex:none;display:flex;align-items:center;gap:8px;font-size:14px;font-weight:400}
+.state i{width:9px;height:9px;border-radius:50%;background:#fff}
+.state.off i{background:none;border:2px solid #fff}
+.stage .sum{margin-top:16px;font-size:15px}
+.stage .money{display:block;font-size:58px;font-weight:800;line-height:1;letter-spacing:-.03em;white-space:nowrap}
+.stage .money.long{font-size:46px}
+#bars{position:absolute;left:12px;right:12px;bottom:0;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;z-index:1}
+#bars button{display:flex;flex-direction:column;justify-content:flex-end;height:176px;min-height:0;padding:0;background:none;border-radius:0;font-size:14px;font-weight:400}
+#bars i{display:block;height:var(--h);background:repeating-linear-gradient(0deg,var(--c) 0 9px,transparent 9px 12px);--c:#07133f;transform-origin:bottom}
+#bars span{height:38px;line-height:38px;margin:0 -3px;background:#07133f;box-shadow:12px 0 #07133f,-12px 0 #07133f;color:var(--soft);text-align:center}
+#bars .on i{--c:#fff}
+#bars .on span{color:#fff;font-weight:800}
+#hero{position:absolute;z-index:2;left:0;bottom:0;width:132px;min-height:0;padding:0;background:none;border-radius:20px;transition:left .42s cubic-bezier(.3,.1,.3,1),bottom .42s cubic-bezier(.3,.1,.3,1)}
+#hero img{display:block;width:100%;height:auto;transform-origin:50% 100%}
+#hero.off img{filter:grayscale(1) brightness(.75)}
+#bubble{position:absolute;z-index:3;max-width:172px;padding:10px 13px;border-radius:14px;background:#fff;color:#07133f;font-size:15px;line-height:1.25;font-weight:600;transition:opacity .15s}
+#bubble:after{content:"";position:absolute;top:24px;width:14px;height:14px;background:#fff;transform:rotate(45deg)}
+#bubble.left:after{right:-6px}#bubble.right:after{left:-6px}
+#bubble b{display:block;font-size:21px;font-weight:800}
+.acts{display:grid;grid-template-columns:1fr 1fr 1fr;margin:0 -18px;background:var(--deep);border-top:1px solid var(--line)}
+.acts button{background:none;border-radius:0;min-height:62px;padding:8px 4px;font-size:15px}
+.acts button+button{border-left:1px solid var(--line)}
+.block{margin-top:30px}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
+.head button{min-height:44px;margin:-12px 0}
+
+/* Шапки вкладок: в каждой Мику выглядывает по-своему */
+.top{position:relative;margin:-22px -18px 18px;padding:24px 18px;min-height:118px;background:var(--blue);overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+.top:before{content:"";position:absolute;right:20px;top:-40px;width:150px;height:420px;background:#3a64ff;transform:skewX(-20deg)}
+.top>*{position:relative}
+.top h1{font-size:38px;letter-spacing:-.02em}
+.top img{position:absolute;height:auto}
+#lot .top img{width:190px;right:-8px;top:34px}
+#chats .top img{width:210px;right:-64px;top:-26px;transform:rotate(-24deg)}
+#set .top img{width:176px;right:4px;top:-62px;transform:rotate(180deg)}
+#buy .top{min-height:262px;padding-bottom:18px;justify-content:flex-start;transition:background .25s}
+#buy .top img{width:292px;right:-104px;top:22px}
+#buy .top.live{background:#d81e63}#buy .top.live:before{background:#ee3b7d}
+#buy .top.live img{animation:shake .5s 3}
+@keyframes shake{25%{transform:translateX(-5px) rotate(-2deg)}75%{transform:translateX(5px) rotate(2deg)}}
+#mode{margin-top:8px;font-weight:600;max-width:190px}
+#spent{margin-top:auto;max-width:56%}
+#spent b{display:block;font-size:34px;line-height:1.05;font-weight:800;letter-spacing:-.02em}
+.meter{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:9px 0 7px}
+.meter i{height:14px;background:rgba(4,8,23,.42)}.meter i.on{background:#fff}
+
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:18px 14px}
+.facts b{display:block;font-size:23px;font-weight:800;line-height:1.15}
+.rows>*{padding:12px 0;border-top:1px solid #18234f}
+.rows>*:first-child{border-top:0;padding-top:4px}
+.item{display:flex;justify-content:space-between;align-items:center;gap:14px}
+.item>span{min-width:0;overflow-wrap:anywhere}
+.item>b{flex:none}
+
+/* Пустые экраны и результат поиска */
+.empty{display:grid;grid-template-columns:104px 1fr;gap:16px;align-items:center;padding:8px 0}
+.empty img{width:104px}
+.empty p{white-space:pre-line}
+
+.panel{background:var(--deep);border-radius:14px;padding:16px;margin-bottom:12px}
+.form>*+*{margin-top:16px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px 12px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{min-height:44px;font-weight:400}
+details{background:var(--deep);border-radius:14px;margin-bottom:12px}
+summary{list-style:none;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px;min-height:56px;font-size:18px;font-weight:600;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"";width:9px;height:9px;flex:none;border:solid var(--sky);border-width:0 2px 2px 0;transform:rotate(45deg) translate(-3px,-3px)}
+details[open] summary:after{transform:rotate(-135deg) translate(-3px,-3px)}
+details>div{padding:0 16px 18px}
+
+.switch{display:flex;justify-content:space-between;align-items:center;gap:14px;min-height:54px;cursor:pointer}
+.switch+.switch{border-top:1px solid #1c2858}
+.switch small{display:block;color:var(--soft);font-size:14px}
+.switch input{appearance:none;flex:none;width:50px;min-height:30px;height:30px;margin:0;padding:0;border:0;border-radius:15px;background:#33447f;position:relative;transition:background .15s}
+.switch input:before{content:"";position:absolute;top:4px;left:4px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch input:checked{background:var(--blue)}
+.switch input:checked:before{transform:translateX(20px)}
+.search{display:flex;align-items:center;gap:14px;padding:6px 0 14px}
+.search img{width:92px;animation:hop .55s infinite alternate cubic-bezier(.3,0,.6,1);transform-origin:50% 100%}
+@keyframes hop{from{transform:scale(1.06,.92)}to{transform:translateY(-14px)}}
+.chat p{width:fit-content;max-width:92%;margin:8px 0 14px;padding:10px 14px;background:var(--line);border-radius:4px 16px 16px;overflow-wrap:anywhere}
+.send{display:flex;gap:8px}.send input{margin:0;flex:1;min-width:0}
+.found b{display:block;overflow-wrap:anywhere}.found button{margin-top:12px}
+
+nav{position:fixed;z-index:5;left:0;right:0;bottom:0;background:var(--deep);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav div{max-width:620px;margin:auto;display:grid;grid-template-columns:repeat(5,1fr)}
+nav button{position:relative;min-height:64px;padding:9px 0 7px;background:none!important;border-radius:0;color:var(--soft);font-size:12px;font-weight:400}
+nav button:focus-visible{outline-offset:-4px}
+nav svg{display:block;width:24px;height:24px;margin:0 auto 3px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+nav .on{color:#fff;font-weight:600}
+nav .on:before{content:"";position:absolute;top:-1px;left:22%;right:22%;height:3px;background:var(--blue)}
+
+#toast{position:fixed;z-index:9;left:14px;right:14px;bottom:calc(78px + env(safe-area-inset-bottom));max-width:592px;margin:auto;padding:14px 16px;border-radius:12px;background:#fff;color:#07103a;font-weight:600;white-space:pre-line;overflow-wrap:anywhere;transform:translateY(160%);visibility:hidden;transition:transform .2s,visibility .2s}
+#toast.show{transform:none;visibility:visible}
+#toast.bad{background:var(--pink);color:#25000f}
+@media(max-width:350px){.stage .money{font-size:46px}.stage .money.long{font-size:38px}#bars button{font-size:13px}.acts button{font-size:14px}.top h1{font-size:32px}}
+</style>
+</head>
+<body>
+<main>
+
+<section id="home">
+  <div class="stage" id="stage">
+    <div class="row"><span id="hi">Панель продавца</span><span class="state off" id="online"><i></i><span>Подключаюсь</span></span></div>
+    <div class="sum">Можно вывести<strong class="money" id="balance">…</strong></div>
+    <div id="bars" role="group" aria-label="Продажи за неделю"></div>
+    <button id="hero" aria-label="Подсказка от Мику"><img src="/static/miku.webp" alt="" width="548" height="570"></button>
+    <div id="bubble" role="status"></div>
+  </div>
+  <div class="acts">
+    <button data-go="lot">Создать лот</button>
+    <button id="up">Поднять лоты</button>
+    <button data-go="chats">Ответить</button>
+  </div>
+  <div class="block">
+    <div class="head"><h2>Последние заказы</h2><button class="plain" id="refresh">Обновить</button></div>
+    <div id="stats"></div>
+    <p class="note" id="at" style="margin-top:14px">Собираю статистику…</p>
+  </div>
+  <div class="block"><h2 style="margin-bottom:8px">События</h2><div class="rows" id="events"></div></div>
+</section>
+
+<section id="lot" hidden>
+  <div class="top"><img src="/static/miku.webp" alt="" width="548" height="570"><h1>Новый лот</h1></div>
+  <div class="form">
+    <label class="f">Номер раздела FunPay<input id="node" inputmode="numeric" placeholder="248"></label>
+    <button id="load" style="width:100%">Загрузить поля раздела</button>
+    <div class="form" id="extra"></div>
+    <label class="f">Название<input id="title"></label>
+    <div id="saved" hidden><p class="note" style="margin-bottom:8px">Сохранённые описания</p><div class="chips" id="chips"></div></div>
+    <label class="f">Описание<textarea id="desc" placeholder="Для выдачи кодов укажите номер почты, например #2"></textarea></label>
+    <button class="plain" id="keep">Сохранить описание как шаблон</button>
+    <div class="two">
+      <label class="f">Цена, ₽<input id="price" inputmode="decimal"></label>
+      <label class="f">Количество<input id="amount" inputmode="numeric"></label>
+    </div>
+    <label class="f">Товары для автовыдачи, каждый с новой строки<textarea id="goods"></textarea></label>
+    <button class="go" id="create">Создать лот</button>
+  </div>
+</section>
+
+<section id="buy" hidden>
+  <div class="top" id="scene"><img src="/static/miku.webp" alt="" width="548" height="570"><h1>Автобай</h1><div id="mode">Загружаю…</div>
+    <div id="spent"></div></div>
+  <div class="panel">
+    <label class="switch"><span>Авто-режим<small>Ищет и покупает сам</small></span><input type="checkbox" id="auto"></label>
+    <label class="switch"><span>Тестовый режим<small>Покупки не совершаются</small></span><input type="checkbox" id="dry"></label>
+  </div>
+  <button class="go" id="find" style="margin-bottom:12px">Найти аккаунты</button>
+  <div id="found"></div>
+  <details><summary>Что искать</summary><div class="form">
+    <label class="f">Ссылка с фильтрами lzt.market<input data-f="link" placeholder="https://lzt.market/fortnite?…"></label>
+    <p class="note">Настройте фильтры на сайте и вставьте адрес. Поля ниже заменяют фильтры из ссылки.</p>
+    <label class="f">Кирки через запятую<input data-f="pickaxes"></label>
+    <label class="f">Эмоции через запятую<input data-f="dances"></label>
+    <label class="f">Смена почты<select data-f="email"><option value="yes">Доступна</option><option value="no">Недоступна</option><option value="any">Не важно</option></select></label>
+    <div class="two" id="nums"></div>
+    <button class="go savef">Сохранить</button>
+  </div></details>
+  <details><summary>Лимиты покупок</summary><div class="form">
+    <div class="two" id="limits"></div>
+    <button class="go savef">Сохранить</button>
+  </div></details>
+  <details><summary>Продажа на FunPay</summary><div class="form">
+    <div class="two" id="sale"></div>
+    <button id="lf" style="width:100%">Загрузить поля раздела</button>
+    <div class="form" id="lfields"></div>
+    <button class="go savef">Сохранить</button>
+  </div></details>
+  <div class="block"><div class="head"><h2>Сделки</h2><span class="note" id="profit"></span></div><div class="rows" id="deals"></div></div>
+</section>
+
+<section id="chats" hidden><div class="top"><img src="/static/miku.webp" alt="" width="548" height="570"><h1>Чаты</h1></div><div id="list"></div></section>
+
+<section id="set" hidden>
+  <div class="top"><img src="/static/miku.webp" alt="" width="548" height="570"><h1>Настройки</h1></div>
+  <div class="panel" id="toggles"></div>
+  <div class="form" style="margin-top:22px">
+    <label class="f">Разделы для автоподнятия, номера через запятую<input data-s="raise_nodes"></label>
+    <label class="f">Указания для DeepSeek<textarea data-s="prompt"></textarea></label>
+    <label class="f">База знаний: товары, цены, ответы на вопросы<textarea data-s="knowledge" style="min-height:190px"></textarea></label>
+    <button class="go" id="save">Сохранить настройки</button>
+  </div>
+</section>
+
+</main>
+<nav aria-label="Разделы"><div>
+  <button data-go="home" class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>Главная</button>
+  <button data-go="lot"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Лот</button>
+  <button data-go="buy"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 10-13h-7z"/></svg>Автобай</button>
+  <button data-go="chats"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Чаты</button>
+  <button data-go="set"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg>Настройки</button>
+</div></nav>
+<div id="toast" role="status"></div>
+
 <script>
-const tg=Telegram.WebApp,$=id=>document.getElementById(id);tg.ready();tg.expand();
-const say=t=>tg.showAlert?tg.showAlert(String(t).slice(0,250)):alert(t);
-async function api(n,body={}){const r=await fetch('/api/'+n,{method:'POST',headers:{'X-Init-Data':tg.initData,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)});let j;try{j=await r.json()}catch(e){throw new Error('Сервер вернул не JSON (HTTP '+r.status+')')}if(!r.ok||j.error){const message=j.error||('HTTP '+r.status);say(message);throw new Error(message)}return j}
-const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
-function show(s){
-  $('chips').replaceChildren(...Object.entries(s.templates).map(([n,b])=>el('button',{textContent:n,onclick:()=>$('desc').value=b})));
-  const names={ai:'Автоответы DeepSeek',login:'Помощь с почтой и Epic',greeting:'Приветствие',orders:'Уведомления о заказах',review:'Просьба об отзыве',raise:'Автоподнятие лотов',report:'Отчёт в 21:00'};
-  $('toggles').replaceChildren(...Object.entries(names).map(([k,t])=>{const i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
-    i.onchange=()=>api('setting',{key:k,value:i.checked?'1':'0'}).catch(()=>i.checked=!i.checked);return el('label',{className:'row'},t,i)}));
-  document.querySelectorAll('[data-s]').forEach(i=>i.value=s.settings[i.dataset.s])}
-function drawStats(t){
-  const tile=(n,v,s='')=>el('div',{className:'tile'},el('span',{className:'m',textContent:n}),el('b',{textContent:v}),el('span',{className:'m',textContent:s}));
-  const get=n=>t.match(new RegExp(n+': (\\d+) на ([\\d.]+)'))||[0,0,0],money=v=>Math.round(v).toLocaleString('ru')+' ₽';
-  const sales=get('Продажи'),back=get('Возвраты'),wait=get('Ждут подтверждения');
-  const top=(t.split('Топ товаров:\n')[1]||'').split('\n').filter(Boolean).map(l=>{const [n,...r]=l.split(' × ');
-    return el('div',{className:'item'},el('span',{textContent:r.join(' × ').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim()}),el('b',{textContent:n}))});
-  $('stats').replaceChildren(...(t?[el('div',{className:'two'},tile('Продажи',money(sales[2]),sales[1]+' шт.'),tile('Возвраты',money(back[2]),back[1]+' шт.'),tile('Ждут',money(wait[2]),wait[1]+' шт.'),tile('Заказов',(t.match(/заказов: (\d+)/)||[0,0])[1],'последние')),el('h3',{textContent:'Топ товаров'}),...top]:[]))}
+const tg=Telegram.WebApp,$=id=>document.getElementById(id),all=s=>[...document.querySelectorAll(s)];
+tg.ready();tg.expand();
+try{tg.setHeaderColor('#2450ff');tg.setBackgroundColor('#040817')}catch(e){}
+
+/* ---------- помощники ---------- */
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c.filter(x=>x!=null));return e};
+const money=v=>Math.round(+v||0).toLocaleString('ru')+' ₽';
+let toastTimer;
+function say(text,bad){const t=$('toast');t.textContent=String(text).slice(0,400);t.className='show'+(bad?' bad':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.className=bad?'bad':'',bad?6000:3500)}
+const ask=text=>new Promise(done=>{try{tg.showConfirm(text,done)}catch(e){done(confirm(text))}});
+async function api(name,body={}){
+  let r,j;
+  try{r=await fetch('/api/'+name,{method:'POST',headers:{'X-Init-Data':tg.initData,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)})}
+  catch(e){say('Нет связи с сервером. Проверьте интернет и повторите.',1);throw e}
+  try{j=await r.json()}catch(e){say('Сервер вернул не JSON (HTTP '+r.status+')',1);throw e}
+  if(!r.ok||j.error){const m=j.error||'HTTP '+r.status;say(m,1);throw new Error(m)}
+  return j}
+/* Кнопка недоступна, пока действие выполняется. Ошибку уже показал api(). */
+const click=(b,fn)=>b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){console.warn(e)}finally{b.disabled=false}};
+const button=(text,fn,cls='')=>{const b=el('button',{textContent:text,className:cls});click(b,fn);return b};
+const empty=text=>el('div',{className:'empty'},el('img',{src:'/static/miku.webp',alt:''}),el('p',{textContent:text}));
+const field=(text,input)=>el('label',{className:'f'},text,input);
+const select=(options,value='')=>{const s=el('select');s.append(...options.map(v=>el('option',{value:v,textContent:v||'Не задано'})));s.value=value;return s};
+const own=([k])=>!/summary|desc|payment_msg|images/.test(k);
+
+/* ---------- переходы ---------- */
+function go(name){
+  all('section').forEach(x=>x.hidden=x.id!==name);
+  all('nav button').forEach(x=>{const on=x.dataset.go===name;x.classList.toggle('on',on);on?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current')});
+  scrollTo(0,0);
+  try{tg.setHeaderColor('#2450ff')}catch(e){}
+  if(name==='home')place();
+  if(name==='home'||name==='chats')home().catch(()=>{});
+  if(name==='buy')api('lzt').then(lzt).catch(()=>{});
+  tg.HapticFeedback?.selectionChanged()}
+all('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
+
+/* ---------- главная и чаты ---------- */
 async function home(name='home'){render(await api(name))}
-function render(h){try{localStorage.dash=JSON.stringify(h)}catch(e){}
-  if(h.at)$('at').textContent='Обновлено в '+new Date(h.at*1000).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});drawStats(h.stats||'');$('hi').textContent='Привет, '+(h.online?h.name:'продавец');$('online').textContent=h.online?'● Онлайн':'○ Нет связи';
-  $('balance').textContent=h.balance==null?'—':h.balance+' ₽';const max=Math.max(1,...h.bars);
-  $('bars').replaceChildren(...h.bars.map(v=>{const i=el('i');i.style.height=Math.max(6,v/max*44)+'px';return i}));
-  $('events').replaceChildren(...(h.events.length?h.events:['Пока событий нет']).map(t=>el('div',{className:'row',textContent:t})));
-  $('list').replaceChildren(...(h.chats.length?h.chats.map(c=>{const i=el('input',{placeholder:'Ответить'});
-    return el('div',{className:'g'},el('b',{textContent:c.name}),el('div',{className:'m',textContent:c.text}),i,
-      el('button',{textContent:'Отправить',onclick:async()=>{if(!i.value.trim())return;await api('reply',{id:c.id,text:i.value});i.value='';say('Отправлено')}}),' ',
-      el('button',{textContent:c.off?'Включить бота':'Отключить бота',onclick:async()=>{await api('block',{id:c.id,off:!c.off});home()}}),c.off?el('div',{className:'m',textContent:'Бот в этом чате отключён'}):'')}):[el('div',{className:'g',textContent:'Сообщений после запуска ещё не было'})]))}
-document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const t=b.dataset.go;document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==t);
-  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===t));if(t==='home'||t==='chats')home();if(t==='buy')api('lzt').then(lzt);tg.HapticFeedback?.selectionChanged()});
-const nums={max:'Макс. цена ₽',skins:'Мин. скинов',days:'Отлёга, дней',markup:'Наценка %',node:'Раздел FunPay',spend:'Лимит ₽ в день',buys:'Покупок в день',seller:'С одного продавца'};
-for(const [k,t] of Object.entries(nums)){const i=el('input',{inputMode:'numeric'});i.dataset.f=k;$(k==='node'||k==='markup'?'sale':'nums').append(el('label',{className:'m'},t,i))}
-function lzt(d){extra=d.f.extra||{};$('day').textContent=`Сегодня: ${Math.round(d.day.spent)} ₽, покупок ${d.day.buys}`;$('auto').checked=d.auto;$('dry').checked=!!d.f.dry;
-  document.querySelectorAll('[data-f]').forEach(i=>i.value=[].concat(d.f[i.dataset.f]).join(', '));
-  const row=x=>el('div',{className:'item'},el('span',{textContent:`${x.date} · #${x.id} · ${Math.round(x.buy)} → ${x.sell} ₽`}),
-    x.sold?el('b',{textContent:'Продан'}):el('button',{textContent:x.listed?'Продано':'Выставить',onclick:()=>x.listed?tg.showConfirm('Отметить проданным?',async ok=>ok&&lzt(await api('lzt_sold',{id:x.id}))):api('lzt_publish',{id:x.id}).then(()=>api('lzt')).then(lzt)}));
-  $('deals').replaceChildren(el('h3',{textContent:`Прибыль: ${Math.round(d.profit[0])} ₽ (${d.profit[1]} продаж)`}),...(d.deals.length?d.deals.map(row):[el('div',{className:'m',textContent:'Покупок пока нет'})]))}
-const saveF=async body=>lzt(await api('lzt_save',body));
-const fields=()=>Object.fromEntries([...document.querySelectorAll('[data-f]')].map(i=>[i.dataset.f,i.value]));
-$('savef').onclick=async()=>{await saveF({f:fields()});say('Сохранено')};
-$('auto').onchange=e=>{const on=e.target.checked,go=()=>saveF({auto:on}).catch(()=>{e.target.checked=!on});if(!on)return go();tg.showConfirm('Включить авто-режим? Без режима теста он тратит деньги.',ok=>ok?go():e.target.checked=false)};
-$('dry').onchange=e=>{const on=e.target.checked,go=()=>saveF({f:{dry:on?1:0}}).catch(()=>{e.target.checked=!on});if(on)return go();tg.showConfirm('Выключить тест? Покупки станут настоящими.',ok=>ok?go():e.target.checked=true)};
+function render(h){
+  try{localStorage.dash=JSON.stringify(h)}catch(e){}
+  $('hi').textContent=h.online?h.name:'Панель продавца';
+  $('online').className='state'+(h.online?'':' off');
+  $('online').lastChild.textContent=h.online?'На связи':'Нет связи с FunPay';
+  $('balance').textContent=h.balance==null?'Нет данных':(+h.balance).toLocaleString('ru',{minimumFractionDigits:+h.balance%1?2:0,maximumFractionDigits:2})+' ₽';
+  $('balance').classList.toggle('long',$('balance').textContent.length>8);
+  $('hero').classList.toggle('off',!h.online);bars(h.bars);stats(h.stats||'');
+  $('at').textContent=h.at?'Обновлено в '+new Date(h.at*1000).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}):'Собираю статистику…';
+  $('events').replaceChildren(...(h.events.length?h.events:['Пока ничего не произошло']).map(t=>el('div',{textContent:t})));
+  chats(h.chats)}
+/* Сцена. Высота столбика — доля от лучшего дня недели */
+let week=[0,0,0,0,0,0,0],day=6,tip=0,tips=[];
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const dayName=(i,long)=>new Date(Date.now()+5*36e5-(6-i)*864e5).toLocaleDateString('ru',{weekday:long?'long':'short',timeZone:'UTC'});
+const height=i=>week[i]?Math.max(1,Math.round(week[i]/Math.max(...week)*9))*12:12;
+function bars(v){
+  week=v;
+  $('bars').replaceChildren(...v.map((x,i)=>{const bar=el('i');bar.style.setProperty('--h',height(i)+'px');if(!x)bar.style.opacity=.35;
+    const b=el('button',{onclick:()=>{stand(i);tg.HapticFeedback?.impactOccurred?.('light')}},bar,el('span',{textContent:dayName(i)}));
+    b.setAttribute('aria-label',dayName(i,1)+', '+money(x));return b}));
+  stand(day,true)}
+function stand(i,still){
+  const moved=i!==day;day=i;tip=0;
+  [...$('bars').children].forEach((b,n)=>{b.classList.toggle('on',n===i);b.setAttribute('aria-pressed',n===i)});
+  const sum=money(week[i]),name=i===6?'Сегодня':dayName(i,1).replace(/^./,c=>c.toUpperCase());
+  place();speak($('hero').classList.contains('off')&&!week[i]?['FunPay не отвечает']:week[i]?[name,sum]:[name,'Без продаж']);
+  if(!still)jump(moved?46:26)}
+function place(){
+  const w=$('stage').clientWidth,step=(w-24+5)/7,center=12+step*day+(step-5)/2,left=Math.min(Math.max(center-66,-22),w-110);
+  $('hero').style.left=left+'px';$('hero').style.bottom=38+height(day)-4+'px';
+  const b=$('bubble'),side=center>w/2?'left':'right';b.className=side;
+  b.style.bottom=38+height(day)+62+'px';
+  b.style.left=side==='right'?left+122+'px':'auto';b.style.right=side==='left'?w-left-10+'px':'auto'}
+function speak([a,b]){$('bubble').replaceChildren(...(b?[a,el('b',{textContent:b})]:[a]))}
+function jump(h){
+  if(calm)return;
+  $('hero').firstElementChild.animate([{transform:'scale(1.08,.88)'},{transform:`translateY(-${h}px) scale(.96,1.05)`,offset:.45},{transform:'scale(1.1,.86)',offset:.85},{transform:'none'}],{duration:480,easing:'ease-out'});
+  $('bubble').animate([{opacity:0,transform:'scale(.8)'},{opacity:0,transform:'scale(.8)',offset:.6},{opacity:1,transform:'none'}],{duration:520})}
+$('hero').onclick=()=>{if(!tips.length)return jump(26);speak(tips[tip++%tips.length]);jump(26);tg.HapticFeedback?.impactOccurred?.('light')};
+addEventListener('resize',place);
+
+function stats(t){
+  const get=n=>t.match(new RegExp(n+': (\\d+) на ([\\d.]+)'))||[0,0,0];
+  const fact=(n,[,count,sum])=>el('div',{},el('b',{textContent:money(sum)}),el('span',{className:'note',textContent:n+', '+count+'\u00a0шт.'}));
+  const top=(t.split('Топ товаров:\n')[1]||'').split('\n').filter(Boolean).map(l=>{const [n,...r]=l.split(' × ');
+    return el('div',{className:'item'},el('span',{textContent:r.join(' × ').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim()}),el('b',{textContent:n+' шт.'}))});
+  const wait=get('Ждут подтверждения'),all7=week.reduce((a,b)=>a+b,0),best=week.indexOf(Math.max(...week));
+  tips=[['За неделю',money(all7)],all7&&['Лучший день',dayName(best,1)],t&&['Ждут подтверждения',wait[1]+' на '+money(wait[2])]].filter(Boolean);
+  $('stats').replaceChildren(...(t?[el('div',{className:'facts'},fact('Продано',get('Продажи')),fact('Ждут подтверждения',get('Ждут подтверждения')),fact('Возвраты',get('Возвраты')),
+    el('div',{},el('b',{textContent:(t.match(/заказов: (\d+)/)||[0,0])[1]}),el('span',{className:'note',textContent:'Всего заказов'}))),
+    ...(top.length?[el('h2',{textContent:'Чаще покупают',style:'margin:26px 0 8px'}),el('div',{className:'rows'},...top)]:[])]:[]))}
+let chatKey='';
+function chats(list){
+  const key=JSON.stringify(list);
+  if(key===chatKey||$('list').contains(document.activeElement)&&document.activeElement.value)return;/* не стираем набранный ответ */
+  chatKey=key;
+  $('list').replaceChildren(...(list.length?list.map(c=>{
+    const i=el('input',{placeholder:'Ваш ответ',ariaLabel:'Ответ для '+c.name});
+    return el('div',{className:'panel chat'},el('h2',{textContent:c.name}),el('p',{textContent:c.text}),
+      el('div',{className:'send'},i,button('Отправить',async()=>{if(!i.value.trim())return i.focus();await api('reply',{id:c.id,text:i.value});i.value='';say('Отправлено')})),
+      (()=>{const s=el('input',{type:'checkbox',checked:!c.off});s.onchange=()=>api('block',{id:c.id,off:!s.checked}).catch(()=>s.checked=!s.checked);
+        return el('label',{className:'switch',style:'margin-top:10px'},'Бот отвечает в этом чате',s)})())}):[empty('Новых сообщений нет.\nЧаты появятся здесь, когда покупатель напишет.')]))}
+click($('refresh'),()=>home('refresh'));
+click($('up'),async()=>say((await api('raise')).lines.join('\n')));
+
+/* ---------- новый лот ---------- */
+click($('load'),async()=>{
+  if(!$('node').value.trim())return say('Укажите номер раздела',1);
+  const {fields}=await api('fields',{node:$('node').value});
+  const list=Object.entries(fields).filter(own).map(([k,o])=>{const i=o?select(o,o[0]):el('input');i.dataset.k=k;return field(k.slice(7,-1),i)});
+  $('extra').replaceChildren(...list);if(!list.length)say('Дополнительных полей нет')});
+click($('keep'),async()=>{const n=$('title').value.trim();if(!n||!$('desc').value)return say('Заполните название и описание',1);
+  show(await api('template',{name:n,body:$('desc').value}));say('Шаблон сохранён')});
+click($('create'),async()=>{
+  const lot={'раздел':$('node').value.trim(),'название':$('title').value,'описание':$('desc').value,'цена':$('price').value,'количество':$('amount').value,'товары':$('goods').value};
+  all('[data-k]').forEach(i=>lot[i.dataset.k]=i.value);
+  if(!lot['раздел']||!lot['название']||!lot['цена'])return say('Заполните раздел, название и цену',1);
+  if(!await ask('Создать лот за '+lot['цена']+' ₽?'))return;
+  await api('lot',lot);say('Лот отправлен. Проверьте его на FunPay.')});
+
+/* ---------- автобай ---------- */
+for(const [box,list] of Object.entries({nums:{max:'Цена до, ₽',skins:'Скинов от',days:'Отлёга, дней'},limits:{spend:'В день, ₽',buys:'Покупок в день',seller:'У одного продавца'},sale:{node:'Раздел FunPay',markup:'Наценка, %'}}))
+  for(const [k,t] of Object.entries(list)){const i=el('input',{inputMode:'numeric'});i.dataset.f=k;$(box).append(field(t,i))}
 let extra={};
-$('lf').onclick=async()=>{const {fields}=await api('fields',{node:document.querySelector('[data-f=node]').value});
-  $('lfields').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).map(([k,o])=>{const i=el(o?'select':'input');if(o)i.append(...['',...o].map(v=>el('option',{value:v,textContent:v||'—'})));i.value=extra[k]||'';
-    i.onchange=async()=>{extra[k]=i.value;await saveF({extra})};return el('label',{className:'m'},k.slice(7,-1),i)}))};
-$('find').onclick=async()=>{const b=$('find');b.disabled=true;try{await saveF({f:fields()});const {items,why}=await api('lzt_find');
-  $('found').replaceChildren(...(items.length?items.map(x=>{const btn=el('button',{className:'main',textContent:`Купить за ${Math.round(x.price)} ₽`,onclick:()=>tg.showConfirm(`Купить #${x.id} за ${Math.round(x.price)} ₽?`,async ok=>{if(!ok)return;btn.disabled=true;await api('lzt_buy',{id:x.id});say('Покупка запущена. Результат придёт в чат с ботом.');api('lzt').then(lzt)})});
-    return el('div',{className:'g'},el('b',{textContent:x.title}),el('div',{className:'m',textContent:'Скинов: '+x.skins}),btn)}):[el('div',{className:'g',textContent:why||'Ничего не найдено',style:'white-space:pre-line'})]))}finally{b.disabled=false}};
-$('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;try{await home('refresh')}finally{b.disabled=false}};
-$('up').onclick=async()=>say((await api('raise')).lines.join('\n'));
-$('load').onclick=async()=>{const {fields}=await api('fields',{node:$('node').value});$('extra').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).flatMap(([k,o])=>{const i=el(o?'select':'input');i.dataset.k=k;if(o)i.append(...o.map(v=>el('option',{value:v,textContent:v})));return [k.slice(7,-1),i]}))};
-$('keep').onclick=async()=>{const n=$('title').value.trim();if(!n||!$('desc').value)return say('Заполните название и описание');show(await api('template',{name:n,body:$('desc').value}))};
-$('create').onclick=()=>{const lot={'раздел':$('node').value,'название':$('title').value,'описание':$('desc').value,'цена':$('price').value,'количество':$('amount').value,'товары':$('goods').value};
-  document.querySelectorAll('[data-k]').forEach(i=>lot[i.dataset.k]=i.value);if(!lot['раздел']||!lot['название']||!lot['цена'])return say('Заполните раздел, название и цену');
-  tg.showConfirm('Создать лот за '+lot['цена']+'?',async ok=>{if(!ok)return;$('create').disabled=true;try{await api('lot',lot);say('Отправлено. Проверьте лот на FunPay.')}finally{$('create').disabled=false}})};
-$('save').onclick=async()=>{for(const i of document.querySelectorAll('[data-s]'))await api('setting',{key:i.dataset.s,value:i.value});say('Сохранено')};
+function mode(d){
+  const live=d.auto&&!d.f.dry,part=d.f.spend?Math.min(10,Math.ceil(d.day.spent/d.f.spend*10)):0;
+  $('scene').classList.toggle('live',!!live);
+  $('mode').textContent=live?'Бот тратит деньги сам':d.auto?'Авто-режим работает в тесте':'Авто-режим выключен';
+  $('spent').replaceChildren(el('b',{textContent:money(d.day.spent)}),el('div',{className:'meter',ariaHidden:'true'},...Array.from({length:10},(_,i)=>el('i',{className:i<part?'on':''}))),
+    `за сегодня из ${money(d.f.spend)}, покупок ${d.day.buys} из ${d.f.buys}`)}
+function lzt(d){
+  extra=d.f.extra||{};$('auto').checked=d.auto;$('dry').checked=!!d.f.dry;mode(d);
+  all('[data-f]').forEach(i=>i.value=[].concat(d.f[i.dataset.f]).join(', '));
+  $('profit').textContent=`Прибыль ${money(d.profit[0])}`;
+  const act=x=>x.sold?el('b',{textContent:'Продан'}):x.listed
+    ?button('Отметить проданным',async()=>{if(await ask('Отметить аккаунт #'+x.id+' проданным?'))lzt(await api('lzt_sold',{id:x.id}))})
+    :button('Выставить',async()=>{const r=await api('lzt_publish',{id:x.id});say(r.started===false?'Этот лот уже выставляется.':'Выставляю лот. Результат придёт в чат с ботом.')});
+  $('deals').replaceChildren(...(d.deals.length?d.deals.map(x=>el('div',{className:'item'},
+    el('span',{},el('b',{textContent:`${money(x.buy)} → ${money(x.sell)}`}),el('br'),el('span',{className:'note',textContent:`#${x.id}, ${String(x.date||'').split('-').reverse().join('.')}`})),act(x)))
+    :[el('p',{className:'note',textContent:'Покупок пока нет. Найдите аккаунт и купите его вручную или включите авто-режим.'})]))}
+const saveF=async body=>lzt(await api('lzt_save',body));
+const values=()=>Object.fromEntries(all('[data-f]').map(i=>[i.dataset.f,i.value]));
+all('.savef').forEach(b=>click(b,async()=>{await saveF({f:values()});say('Сохранено')}));
+const toggle=(id,risky,text,body)=>$(id).onchange=async e=>{const c=e.target,on=c.checked;
+  if(on===risky&&!await ask(text))return c.checked=!on;
+  try{await saveF(body(on))}catch(x){c.checked=!on}};
+toggle('auto',true,'Включить авто-режим? Без тестового режима он тратит деньги.',on=>({auto:on}));
+toggle('dry',false,'Выключить тестовый режим? Покупки станут настоящими.',on=>({f:{dry:on?1:0}}));
+click($('lf'),async()=>{
+  const {fields}=await api('fields',{node:document.querySelector('[data-f=node]').value});
+  $('lfields').replaceChildren(...Object.entries(fields).filter(own).map(([k,o])=>{
+    const i=o?select(['',...o],extra[k]||''):el('input',{value:extra[k]||''});
+    i.onchange=async()=>{extra[k]=i.value;try{await saveF({extra});say('Сохранено')}catch(e){}};return field(k.slice(7,-1),i)}))});
+click($('find'),async()=>{
+  $('find').textContent='Ищу…';$('found').replaceChildren(el('div',{className:'search'},el('img',{src:'/static/miku.webp',alt:''}),'Просматриваю объявления на LZT. Обычно это до минуты.'));
+  try{
+    await saveF({f:values()});const {items,why}=await api('lzt_find');
+    $('found').replaceChildren(...(items.length?items.map(x=>{
+      const b=button('Купить за '+money(x.price),async()=>{if(!await ask(`Купить #${x.id} за ${money(x.price)}?`))return;
+        await api('lzt_buy',{id:x.id});b.textContent='Покупка запущена';say('Покупка запущена. Результат придёт в чат с ботом.');setTimeout(()=>b.disabled=true)},'go');
+      return el('div',{className:'panel found'},el('b',{textContent:x.title}),el('span',{className:'note',textContent:'Скинов: '+x.skins}),b)})
+      :[empty(why||'Ничего не найдено. Ослабьте фильтры и повторите.')]))
+  }catch(e){$('found').replaceChildren();throw e}
+  finally{$('find').textContent='Найти аккаунты'}});
+
+/* ---------- настройки ---------- */
+function show(s){
+  const list=Object.entries(s.templates);$('saved').hidden=!list.length;
+  $('chips').replaceChildren(...list.map(([n,b])=>el('button',{textContent:n,onclick:()=>$('desc').value=b})));
+  const names={ai:'Автоответы DeepSeek',login:'Помощь со входом и почтой',greeting:'Приветствие новых покупателей',orders:'Уведомления о заказах',review:'Просьба об отзыве',raise:'Автоподнятие лотов',report:'Отчёт о продажах в 21:00'};
+  $('toggles').replaceChildren(...Object.entries(names).map(([k,t])=>{const i=el('input',{type:'checkbox',checked:s.settings[k]==='1'});
+    i.onchange=()=>api('setting',{key:k,value:i.checked?'1':'0'}).catch(()=>i.checked=!i.checked);return el('label',{className:'switch'},t,i)}));
+  all('[data-s]').forEach(i=>i.value=s.settings[i.dataset.s]??'')}
+click($('save'),async()=>{for(const i of all('[data-s]'))await api('setting',{key:i.dataset.s,value:i.value});say('Настройки сохранены')});
+
+bars([0,0,0,0,0,0,0]);chats([]);
 try{if(localStorage.dash)render(JSON.parse(localStorage.dash))}catch(e){}
-api('state').then(show);home();
-</script></body></html>
+api('state').then(show).catch(()=>{});home().catch(()=>{});
+</script>
+</body></html>
