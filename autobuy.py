@@ -26,18 +26,9 @@ import store
 log = logging.getLogger("autobuy")
 BASES = ("https://api.lzt.market", "https://prod-api.lzt.market")
 OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
-
-KNOWN_ORIGINS = ("personal", "brute", "stealer", "phishing",
-                 "dumped", "retrieved", "resale")
-ORIGIN_RU = {"personal": "личные", "brute": "брут", "stealer": "стиллер",
-             "phishing": "фишинг", "dumped": "дамп",
-             "retrieved": "восстановленные", "resale": "перепродажа"}
-
 DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
             "skins": 1, "markup": 40, "node": "248", "spend": 1000, "buys": 2,
-            "seller": 1, "dry": 1, "extra": {}, "link": "",
-            "origins": list(KNOWN_ORIGINS),
-            "resale_any": 1}
+            "seller": 1, "dry": 1, "extra": {}, "link": "", "origin": []}
 
 _buy_lock = asyncio.Lock()
 _publish_lock = asyncio.Lock()
@@ -132,28 +123,23 @@ def cosmetic_id(name, kind):
     return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
 
 
-def safe(item):
-    """Пропускает происхождения из filters()['origins']."""
-    f = filters()
-    origins = set(f.get("origins") or [])
-    if not origins:
-        return False
+def safe(item, f):
+    """Проверяет происхождение согласно настройкам origin.
+    Пустой список origin = пропускаем все."""
+    allowed = f.get("origin") or []
+    if not allowed:
+        return True
     origin = item.get("item_origin")
-    if origin == "resale":
-        if f.get("resale_any"):
-            return True
-        if "resale" not in origins:
-            return False
-        inner = item.get("resale_item_origin")
-        if inner is None:
-            return True          # resale без указанного origin — берём
-        return inner in (origins - {"resale"})
-    return origin in origins
+    if origin in allowed:
+        return True
+    if origin == "resale" and item.get("resale_item_origin") in allowed:
+        return True
+    return False
 
 
 def link_params(link):
-    """Фильтры из ссылки. origin[] игнорируем — источник истины filters()['origins']."""
-    skip = ("origin[]", "currency", "page")
+    """Фильтры из ссылки сайта: названия параметров совпадают с API."""
+    skip = ("currency", "page")
     params = [p for p in parse_qsl(urlsplit(link.strip()).query) if p[0] not in skip]
     if not params:
         raise LZTError("В ссылке нет фильтров. Настройте их на lzt.market и скопируйте адрес целиком.")
@@ -164,8 +150,6 @@ def build_params(f):
     """Фильтры из ссылки, поверх них то, что заполнено в полях ниже."""
     params = link_params(f["link"]) if f["link"] else [
         ("currency", "rub"), ("order_by", "price_to_up")]
-    for o in f.get("origins") or []:
-        params.append(("origin[]", o))
     mine = {"pmax": f["max"], "smin": f["skins"], "daybreak": f["days"],
             "change_email": f["email"] if f["email"] != "any" else ""}
     mine = {k: v for k, v in mine.items() if v}
@@ -175,6 +159,8 @@ def build_params(f):
             pair = (param, cosmetic_id(name, kind))
             if pair not in params:
                 params.append(pair)
+    if f["origin"]:
+        params = [p for p in params if p[0] != "origin[]"] + [("origin[]", o) for o in f["origin"]]
     return params
 
 
@@ -236,23 +222,22 @@ def diagnose(f):
     """Добавляет фильтры по одному и показывает, на каком пропадают аккаунты."""
     if f["link"]:
         params = build_params(f)
-        found = api("GET", "/epicgames",
-                    params=[p for p in params if p[0] != "origin[]"]).get("items", [])
+        found = api("GET", "/epicgames", params=params).get("items", [])
         counts = {}
         for i in found:
-            o = i.get("item_origin", "?")
-            if o == "resale":
-                o = f"перепродажа из {i.get('resale_item_origin') or 'неизвестно'}"
-            else:
-                o = ORIGIN_RU.get(o, o)
-            counts[o] = counts.get(o, 0) + 1
+            origin = i.get("item_origin", "?")
+            if origin == "resale":
+                origin = f"resale из {i.get('resale_item_origin') or 'неизвестно'}"
+            counts[origin] = counts.get(origin, 0) + 1
         rows = [f"{k}: {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])]
-        return (f"По ссылке найдено {len(found)}, личных среди них нет.\n" + "\n".join(rows)
-                if found else "По ссылке ничего нет даже без фильтра происхождения.")
-    origin_params = [("currency", "rub")] + [("origin[]", o) for o in f["origins"]]
-    steps = [(f"происхождение ({', '.join(ORIGIN_RU.get(o, o) for o in f['origins'])})",
-              origin_params),
-             ("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
+        if not found:
+            return "По ссылке ничего нет."
+        return f"По ссылке найдено {len(found)}.\n" + "\n".join(rows)
+    steps = []
+    if f["origin"]:
+        steps.append(("происхождение " + ",".join(f["origin"]),
+                      [("origin[]", o) for o in f["origin"]]))
+    steps += [("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
     if f["days"]:
         steps.append(("отлёга", [("daybreak", f["days"])]))
     if f["email"] != "any":
@@ -277,7 +262,7 @@ def search(f):
     params, result = build_params(f), []
     for page in range(1, 4):
         data = api("GET", "/epicgames", params=params + [("page", page)])
-        result += [i for i in data.get("items", []) if safe(i)]
+        result += [i for i in data.get("items", []) if safe(i, f)]
         if len(result) >= 40 or not data.get("hasNextPage"):
             break
         time.sleep(3)  # лимит поиска LZT
@@ -292,7 +277,7 @@ def check_limits(item, f):
     s = today()
     seller = str((item.get("seller") or {}).get("user_id"))
     price = price_of(item)
-    if not safe(item):
+    if not safe(item, f):
         return "происхождение не подходит"
     if price > f["max"]:
         return "цена выше max"
@@ -314,6 +299,29 @@ def secret_text(data):
 
 
 # ---------- покупка ----------
+def buy_body(item):
+    body = {"price": item["price"]}
+    wallet = load("lzt_balance_id", 0)
+    if wallet:
+        body["balance_id"] = wallet  # с какого баланса LZT списывать
+    return body
+
+
+async def wallet_cmd(m: Message, command: CommandObject):
+    arg = (command.args or "").strip()
+    if arg.isdigit():
+        save("lzt_balance_id", int(arg))
+        return await m.answer(f"Баланс для покупок: {arg}" if int(arg) else "Баланс для покупок: по умолчанию")
+    try:
+        data = await asyncio.to_thread(api, "GET", "/balance/exchange")
+    except Exception as e:
+        return await m.answer(f"Не смог получить балансы: {e}"[:4000])
+    data.pop("system_info", None)
+    await m.answer((f"Сейчас выбран: {load('lzt_balance_id', 0) or 'по умолчанию'}\n"
+                    "Выбрать: /wallet ID (0: по умолчанию)\n\n"
+                    + json.dumps(data, ensure_ascii=False, indent=1))[:4000], parse_mode=None)
+
+
 async def buy(item_id):
     async with _buy_lock:
         f = filters()
@@ -338,7 +346,7 @@ async def buy(item_id):
         save("lzt_bought", load("lzt_bought", []) + [str(item_id)])
         try:
             res = await asyncio.to_thread(api, "POST", f"/{item_id}/fast-buy",
-                                          retry=False, json={"price": item["price"]})
+                                          retry=False, json=buy_body(item))
         except Exception as e:
             if getattr(e, "refused", False):
                 # деньги не списаны: возвращаем лимит, но этот лот больше не берём (он в lzt_bought)
@@ -347,6 +355,13 @@ async def buy(item_id):
                 s["buys"] = max(0, s["buys"] - 1)
                 s["sellers"][seller] = max(0, s["sellers"].get(seller, 0) - 1)
                 save("lzt_day", s)
+                if "недостаточно средств" in str(e):
+                    # это не проблема лота: вернём его в очередь и выключим авто, чтобы не спамить
+                    save("lzt_bought", [x for x in load("lzt_bought", []) if x != str(item_id)])
+                    save("lzt_auto", False)
+                    await _send(f"На LZT не хватает денег для покупки {item_id} ({price:.0f} ₽). "
+                                "Авто-режим выключен. Проверьте баланс и включите снова: /auto on")
+                    return False
                 await _send(f"LZT отклонил покупку {item_id}, лимит не потрачен: {e}")
                 return False
             return await _send(f"Покупка {item_id} не подтверждена: {e}\n"
@@ -358,7 +373,6 @@ async def buy(item_id):
                   f"{secret_text(bought.get('emailLoginData'))}")
         record = {
             "id": item_id, "buy": price, "sell": sell, "date": str(date.today()),
-            "origin": item.get("item_origin"),
             "skins": bought.get("epicgames_fortnite_skin_count")
             or item.get("epicgames_fortnite_skin_count", "?"),
             "items": ", ".join(f["pickaxes"] + f["dances"]),
@@ -382,6 +396,14 @@ def update_deal(item_id, **changes):
 DESCRIPTION_RU = """🎮 Добро пожаловать в магазин аккаунтов Fortnite! 💎
 
 Здесь ты найдёшь аккаунты с крутыми скинами по приятным ценам! 🛒
+
+✨ Почему выбирают меня?
+
+🛡️ Гарантия на аккаунты согласно условиям сделки.
+⚡ Быстрая выдача после оплаты.
+📩 Аккаунты с привязанной почтой.
+🤝 Поддержка и помощь после покупки.
+⭐ Отзывы довольных покупателей.
 
 📦 Как проходит покупка?
 
@@ -407,6 +429,14 @@ DESCRIPTION_RU = """🎮 Добро пожаловать в магазин ак�
 DESCRIPTION_EN = """🎮 Welcome to the Fortnite account shop! 💎
 
 Here you will find accounts with cool skins at friendly prices! 🛒
+
+✨ Why choose me?
+
+🛡️ Account warranty according to the deal terms.
+⚡ Fast delivery after payment.
+📩 Accounts come with a linked email.
+🤝 Support and help after purchase.
+⭐ Reviews from happy buyers.
 
 📦 How does buying work?
 
@@ -612,13 +642,8 @@ def profit():
 
 
 def card(item):
-    o = item.get("item_origin", "?")
-    if o == "resale":
-        o = f"перепродажа ({ORIGIN_RU.get(item.get('resale_item_origin'), item.get('resale_item_origin') or '?')})"
-    else:
-        o = ORIGIN_RU.get(o, o)
     text = (f"{item.get('title', '')[:100]}\n{price_of(item):.0f} ₽ · "
-            f"скинов: {item.get('epicgames_fortnite_skin_count', '?')} · {o}\n"
+            f"скинов: {item.get('epicgames_fortnite_skin_count', '?')}\n"
             f"https://lzt.market/{item['item_id']}/")
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text="Купить", callback_data=f"lzt:{item['item_id']}")]])
@@ -637,30 +662,22 @@ async def set_filter(m: Message, command: CommandObject):
             f[key] = [] if arg == "-" else [x.strip() for x in arg.split(",") if x.strip()]
         elif cmd == "email" and arg in ("yes", "no", "any"):
             f["email"] = arg
+        elif cmd == "origin" and arg:
+            if arg == "all":
+                f["origin"] = []
+            else:
+                f["origin"] = [x.strip() for x in arg.split(",") if x.strip()]
         elif cmd in ("days", "max", "skins", "markup", "dry") and arg:
             f[cmd] = max(0, int(arg))
         elif cmd == "node" and arg:
             f["node"] = arg
         elif cmd == "limits" and arg:
             f["spend"], f["buys"], f["seller"] = map(int, arg.split())
-        elif cmd == "origins" and arg:
-            if arg == "-":
-                f["origins"] = list(KNOWN_ORIGINS)
-                f["resale_any"] = 1
-            else:
-                want = [x.strip().lower() for x in arg.split(",") if x.strip()]
-                bad = [x for x in want if x not in KNOWN_ORIGINS]
-                if bad:
-                    return await m.answer(f"Неизвестно: {', '.join(bad)}. "
-                                          f"Доступно: {', '.join(KNOWN_ORIGINS)}")
-                f["origins"] = want
-        elif cmd == "resale_any" and arg:
-            f["resale_any"] = 1 if arg in ("1", "yes", "on") else 0
         elif cmd != "params":
             return await m.answer(
                 "Примеры: /f Leviathan Axe · /dance Floss · /email yes · /days 30 · "
-                "/max 500 · /limits 1000 2 1 · /dry 1 · "
-                "/origins personal,brute,stealer · /resale_any on · «-» = все")
+                "/max 500 · /limits 1000 2 1 · /dry 1 · /origin personal,resale · "
+                "/origin all (все) · «-» очищает список")
     except ValueError:
         return await m.answer("Нужны числа. Например: /limits 1000 2 1")
     save("lzt_filters", f)
@@ -673,170 +690,4 @@ async def find(m: Message):
     except Exception as e:
         return await m.answer(f"Ошибка поиска: {e}"[:4000])
     if not items:
-        return await m.answer((await asyncio.to_thread(diagnose, filters()))[:4000])
-    for item in items[:5]:
-        text, kb = card(item)
-        await m.answer(text, reply_markup=kb)
-
-
-async def on_buy(c: CallbackQuery):
-    global _send
-    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
-    await c.answer("Проверяю…")
-    try:
-        await buy(int(c.data[4:]))
-    except Exception as e:
-        await c.message.answer(f"Ошибка: {e}"[:4000])
-
-
-async def deals(m: Message):
-    rows = [f"{d['date']} #{d['id']}: {d['buy']:.0f} → {d['sell']} ₽"
-            + (" · продан" if d.get("sold") else " · в продаже" if d.get("listed") else " · не выставлен")
-            for d in load("lzt_deals", [])[-30:]]
-    total, count = profit()
-    await m.answer("\n".join(rows + [f"Прибыль: {total:.0f} ₽ с {count} продаж"]) if rows else "Покупок пока нет")
-
-
-def menu_keyboard():
-    on, dry = load("lzt_auto", False), filters()["dry"]
-    button = lambda t, d: InlineKeyboardButton(text=t, callback_data="lztm:" + d)
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [button("Найти аккаунты", "find"), button("Сделки", "deals")],
-        [button(f"Авто: {'вкл' if on else 'выкл'}", "auto"),
-         button(f"Тест: {'вкл' if dry else 'выкл'}", "dry")]])
-
-
-async def menu(m: Message):
-    await m.answer("Автобай", reply_markup=menu_keyboard())
-
-
-HELP = """/menu: кнопки автобая
-/find: поиск, /deals: сделки и прибыль, /auto on|off
-/origins personal,brute,stealer,phishing,dumped,retrieved,resale: какие происхождения искать («-» = все)
-/resale_any on|off: перепродажа любого происхождения
-/withdraw сумма: напоминание о выводе
-/collage ссылка: картинки аккаунта без покупки
-/fields 248 и /lotfield: поля раздела
-Ручной лот: раздел:, название:, цена:, описание:, товары:
-/save, /templates, /del: шаблоны. /stats, /ai, /funpay"""
-
-
-async def help_text(m: Message):
-    await m.answer(HELP, reply_markup=menu_keyboard())
-
-
-async def on_menu(c: CallbackQuery):
-    global _send
-    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
-    action = c.data.split(":")[1]
-    await c.answer()
-    if action == "find":
-        return await find(c.message)
-    if action == "deals":
-        return await deals(c.message)
-    if action == "auto":
-        save("lzt_auto", not load("lzt_auto", False))
-    else:
-        f = filters()
-        f["dry"] = 0 if f["dry"] else 1
-        save("lzt_filters", f)
-    await c.message.edit_reply_markup(reply_markup=menu_keyboard())
-
-
-async def on_retry(c: CallbackQuery):
-    global _send
-    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
-    await c.answer("Выставляю…")
-    await publish(c.data.split(":")[1])
-
-
-async def auto(m: Message, command: CommandObject):
-    arg = (command.args or "").strip()
-    if arg in ("on", "off"):
-        save("lzt_auto", arg == "on")
-    s = today()
-    await m.answer(f"Авто: {'вкл' if load('lzt_auto', False) else 'выкл'} (/auto on|off)\n"
-                   f"Сегодня: {s['spent']:.0f} ₽, покупок {s['buys']}, "
-                   f"dry={filters()['dry']}")
-
-
-async def collage(m: Message, command: CommandObject):
-    """/collage ссылка на аккаунт: прислать картинки без покупки."""
-    found = re.search(r"lzt\.market/(\d+)", command.args or "")
-    if not found:
-        return await m.answer("Пример: /collage https://lzt.market/123456/")
-    await m.answer("Делаю картинки, первый раз это долго…")
-    try:
-        pictures = await asyncio.to_thread(collages, int(found[1]))
-    except Exception as e:
-        return await m.answer(f"Не получилось: {e}"[:4000])
-    for n, picture in enumerate(pictures):
-        await m.answer_document(BufferedInputFile(picture, f"inventory{n + 1}.jpg"))
-
-
-async def lot_field(m: Message, command: CommandObject):
-    """/lotfield fields[type] значение — обязательное поле раздела (см. /fields НОМЕР)."""
-    key, _, value = (command.args or "").partition(" ")
-    f = filters()
-    if key.startswith("fields[") or key == "server_id":
-        if value.strip() in ("", "-"):
-            f["extra"].pop(key, None)
-        else:
-            f["extra"][key] = value.strip()
-        save("lzt_filters", f)
-    await m.answer(f"Поля лота: {f['extra'] or 'нет'}\nЗадать: /lotfield fields[имя] значение или /lotfield server_id номер")
-
-
-def setup(dp, create_lot):
-    global _create_lot
-    _create_lot = create_lot
-    mine = F.from_user.id == OWNER
-    dp.message.register(set_filter, Command(
-        "f", "dance", "email", "days", "max", "skins", "markup",
-        "node", "dry", "limits", "reset", "params",
-        "origins", "resale_any"), mine)
-    dp.message.register(find, Command("find"), mine)
-    dp.message.register(deals, Command("deals"), mine)
-    dp.message.register(auto, Command("auto"), mine)
-    dp.message.register(help_text, Command("start", "help"), mine)
-    dp.message.register(menu, Command("menu"), mine)
-    dp.callback_query.register(on_menu, F.data.startswith("lztm:"), mine)
-    dp.callback_query.register(on_retry, F.data.startswith("lztr:"), mine)
-    dp.message.register(withdraw, Command("withdraw"), mine)
-    dp.message.register(collage, Command("collage"), mine)
-    dp.message.register(lot_field, Command("lotfield"), mine)
-    dp.callback_query.register(on_buy, F.data.startswith("lzt:"), mine)
-
-
-async def auto_loop(send_plain, create_lot):
-    global _send, _create_lot
-    async def send(t, **kw):
-        # send_plain из главного файла принимает только текст, клавиатуру добавляем сами
-        message = await send_plain(t)
-        if kw.get("reply_markup"):
-            await message.edit_reply_markup(reply_markup=kw["reply_markup"])
-
-    _send, _create_lot = send, create_lot
-    sales = asyncio.create_task(sales_loop())  # ссылка держит задачу живой
-    while True:
-        try:
-            if load("lzt_auto", False):
-                f = filters()
-                refusals = 0
-                for item in await asyncio.to_thread(search, f):
-                    seen = f["dry"] and item["item_id"] in _shown
-                    if not seen and check_limits(item, f) is None:
-                        _shown.add(item["item_id"])
-                        if await buy(item["item_id"]) is False:
-                            refusals += 1
-                            if refusals < 3:
-                                await asyncio.sleep(3)
-                                continue  # отказ: пробуем следующий аккаунт
-                        break  # не больше одной покупки за цикл
-        except Exception as e:
-            log.exception("auto")
-            try:
-                await send(f"Авто-режим: {e}"[:4000])
-            except Exception:
-                log.exception("send")
-        await asyncio.sleep(600)
+        return await m.answer((await asyncio
