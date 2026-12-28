@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKe
 import store
 import features
 
-API = "https://api.lzt.market"
+API = "https://prod-api.lzt.market"
 
 DEFAULTS = {
     "pickaxes": ["Leviathan Axe"],
