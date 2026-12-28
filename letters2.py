@@ -1,55 +1,139 @@
-"""Безопасная интеграция с официальным LZT Market Letters 2 API."""
+"""Безопасная интеграция с официальным LZT Market Letters 2 API.
+
+Документация: https://lzt-market.readme.io/reference/managinggetletters2
+Ответ 200: {"email", "letters": [{"from", "date", "textPlain", "textHtml"}], "system_info"}.
+Лимит /letters и /letters2 общий: 5 запросов в минуту.
+"""
+import hashlib
 import json
 import logging
 import os
 import re
+import threading
 import time
+from collections import deque
 from html import unescape
 
 import requests
 
 log = logging.getLogger(__name__)
 API_URL = "https://api.lzt.market/letters2"
-CODE_RE = re.compile(r"(?<!\w)\d{6}(?!\w)")
+CODE_RE = re.compile(r"(?<![\w#&.,/=-])\d{6}(?![\w/=-])")
+CONTEXT_RE = re.compile(r"(?i)(verif|security|login|log in|sign in|one[- ]time|code|код|подтвержд|безопасност|вход)")
+RETRY_REQUEST_MAX = 100  # столько повторов разрешает документация
 
 
 class Letters2Error(RuntimeError):
-    pass
+    """fatal=True: повторять бессмысленно, нужно вмешательство продавца."""
+    fatal = False
+
+
+class Letters2Fatal(Letters2Error):
+    fatal = True
+
+
+# ---------- лимит запросов ----------
+class RateLimiter:
+    """Скользящее окно, общее для всех чатов и проверки купленных аккаунтов."""
+
+    def __init__(self, calls=5, period=60.0):
+        self.calls, self.period = calls, period
+        self.used, self.blocked_until = deque(), 0.0
+        self.lock = threading.Lock()
+
+    def acquire(self, deadline):
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                while self.used and now - self.used[0] >= self.period:
+                    self.used.popleft()
+                wait = max(0.0, self.blocked_until - now)
+                if not wait and len(self.used) < self.calls:
+                    self.used.append(now)
+                    return
+                if not wait:
+                    wait = self.period - (now - self.used[0])
+            if now + wait > deadline:
+                raise Letters2Error("Очередь к Letters 2 занята (лимит LZT: 5 запросов в минуту)")
+            time.sleep(min(wait + 0.05, 5))
+
+    def block(self, seconds):
+        with self.lock:
+            self.blocked_until = max(self.blocked_until, time.monotonic() + seconds)
+
+
+limiter = RateLimiter()
+
+
+# ---------- почты ----------
+def _valid(email, password):
+    return isinstance(email, str) and "@" in email and isinstance(password, str) and bool(password)
 
 
 def mailbox_registry():
-    """MAILBOXES_JSON: {"1":{"email":"...","password":"..."}, ...}."""
-    raw = os.getenv("MAILBOXES_JSON", "{}")
+    """MAILBOXES_JSON: {"1":{"email":"...","password":"..."}, ...}
+    и/или пары MAILBOX_1_EMAIL + MAILBOX_1_PASSWORD. Количество почт не ограничено."""
+    raw = os.getenv("MAILBOXES_JSON", "").strip() or "{}"
     try:
         value = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        raise Letters2Error("MAILBOXES_JSON содержит некорректный JSON") from exc
+    except (TypeError, ValueError):
+        # from None: текст исходной ошибки может содержать кусок JSON с паролем
+        raise Letters2Fatal("MAILBOXES_JSON содержит некорректный JSON") from None
     if not isinstance(value, dict):
-        raise Letters2Error("MAILBOXES_JSON должен быть JSON-объектом")
+        raise Letters2Fatal("MAILBOXES_JSON должен быть JSON-объектом")
     result = {}
     for key, mailbox in value.items():
-        ident = str(key).lstrip("#")
+        ident = str(key).strip().lstrip("#")
         if not ident.isdigit() or not isinstance(mailbox, dict):
             continue
         email, password = mailbox.get("email"), mailbox.get("password")
-        if isinstance(email, str) and "@" in email and isinstance(password, str) and password:
-            result[ident] = {"email": email.strip(), "password": password}
+        if _valid(email, password):
+            result[str(int(ident))] = {"email": email.strip(), "password": password}
+    for key, email in os.environ.items():
+        match = re.fullmatch(r"MAILBOX_(\d+)_EMAIL", key)
+        password = os.getenv(f"MAILBOX_{match[1]}_PASSWORD") if match else None
+        if match and _valid(email, password):
+            result[str(int(match[1]))] = {"email": email.strip(), "password": password}
     return result
 
 
-def mailbox_id_from_description(description):
-    """Ищет явный маркер почты (#2, #mail:2 или mail_id=2)."""
+def mailbox_ids(description):
+    """Все разные ID почты в тексте. Явные #mail:2 / mail_id=2 важнее простого #2."""
     text = str(description or "")
-    explicit = re.findall(r"(?i)(?:#mail\s*:\s*|mail_id\s*=\s*)(\d+)", text)
-    if explicit:
-        return explicit[-1] if len(set(explicit)) == 1 else None
-    plain = re.findall(r"(?<![\w])#(\d+)(?!\w)", text)
-    # При нескольких #N нельзя надёжно отличить ID почты от номера/метки лота.
-    return plain[0] if len(plain) == 1 else None
+    found = re.findall(r"(?i)(?:#mail\s*:\s*|mail_id\s*=\s*)(\d+)", text)
+    if not found:
+        found = re.findall(r"(?<![\w&])#(\d+)(?!\w)", text)
+    return list(dict.fromkeys(str(int(x)) for x in found))
 
 
+def mailbox_id_from_description(description):
+    """ID почты или None, если его нет либо указано несколько разных."""
+    ids = mailbox_ids(description)
+    return ids[0] if len(ids) == 1 else None
+
+
+def mailbox_from_secret(secret):
+    """Почта и пароль из строки «логинEpic:пароль:почта:парольПочты» или None."""
+    line = next((x for x in str(secret or "").splitlines() if x.strip()), "").strip()
+    found = list(re.finditer(r"(?:^|:)([^\s:@]+@[^\s:@]+\.[^\s:@]+):", line))
+    if not found:
+        return None
+    match = found[-1]
+    # одна почта в самом начале — это логин Epic, а не почтовый ящик
+    if match.start() == 0 and match.group(0)[0] != ":":
+        return None
+    password = line[match.end():].strip()
+    return {"email": match[1], "password": password} if password not in ("", "—") else None
+
+
+def mailbox_hash(mailbox):
+    """Необратимый ключ ящика для базы: сам адрес не сохраняем."""
+    return hashlib.sha256(mailbox["email"].strip().lower().encode()).hexdigest()[:32]
+
+
+# ---------- разбор писем ----------
 def _timestamp(letter):
-    # Поле date — поле даты, используемое API Letters 2; не считаем неизвестные даты свежими.
+    # date — целое число по документации; письму без даты не верим.
     try:
         stamp = float(letter.get("date"))
         if stamp > 10**12:
@@ -59,73 +143,165 @@ def _timestamp(letter):
         return 0.0
 
 
-def extract_epic_code(letters, since, max_age=900):
+def _plain(html):
+    text = re.sub(r"(?is)<!--.*?-->|<(style|head|script)\b[^>]*>.*?</\1\s*>", " ", str(html or ""))
+    return unescape(re.sub(r"(?s)<[^>]+>", " ", text))
+
+
+def _from_epic(letter):
+    sender = str(letter.get("from") or letter.get("sender") or "").lower()
+    addresses = re.findall(r"[\w.+-]+@([\w.-]+)", sender)
+    if addresses:  # реальный адрес важнее отображаемого имени
+        host = addresses[-1].rstrip(".")
+        return host == "epicgames.com" or host.endswith(".epicgames.com")
+    return sender.strip(" \"'<>") in ("epic games", "epicgames", "epicgames.com")
+
+
+def _code_in(text):
+    """Единственный код рядом со словом о подтверждении. При сомнении — None."""
+    text = re.sub(r"\s+", " ", text)
+    near = [m[0] for m in CODE_RE.finditer(text)
+            if CONTEXT_RE.search(text[max(0, m.start() - 200):m.end() + 60])]
+    codes = list(dict.fromkeys(near))
+    return codes[0] if len(codes) == 1 else None
+
+
+def extract_codes(letters, since, max_age=900):
+    """[(дата, код)] из свежих писем Epic, новые первыми."""
     if isinstance(letters, dict):
         letters = list(letters.values())
     if not isinstance(letters, list):
-        return None
-    now = time.time()
-    for letter in sorted((x for x in letters if isinstance(x, dict)),
-                         key=_timestamp, reverse=True):
+        return []
+    now, result = time.time(), []
+    for letter in letters:
+        if not isinstance(letter, dict):
+            continue
         stamp = _timestamp(letter)
-        if not stamp or stamp < since or now - stamp > max_age:
+        if not stamp or stamp < since or now - stamp > max_age or stamp > now + 300:
             continue
-        content = " ".join(str(letter.get(k) or "") for k in
-                           ("from", "sender", "email", "subject", "textPlain", "textHtml", "text"))
-        normalized = unescape(re.sub(r"<[^>]+>", " ", content)).lower()
-        if "epicgames" not in normalized and "epic games" not in normalized:
+        if not _from_epic(letter):
             continue
-        # Не отправляем произвольный шестизначный номер: нужен контекст кода.
-        if not re.search(r"(?i)(verification|security|login|код|подтвержден|verify)", normalized):
-            continue
-        match = CODE_RE.search(normalized)
-        if match:
-            return match.group(0)
-    return None
+        subject = str(letter.get("subject") or "")
+        code = (_code_in(subject + " " + str(letter.get("textPlain") or letter.get("text") or ""))
+                or _code_in(subject + " " + _plain(letter.get("textHtml"))))
+        if code:
+            result.append((stamp, code))
+    return sorted(result, reverse=True)
 
 
-def get_letters(mailbox, *, timeout=20, max_attempts=8, retry_delay=2):
+def extract_epic_code(letters, since, max_age=900):
+    codes = extract_codes(letters, since, max_age)
+    return codes[0][1] if codes else None
+
+
+# ---------- запрос ----------
+def _errors(payload):
+    errors = payload.get("errors") or payload.get("error") or []
+    return " ".join(map(str, errors)) if isinstance(errors, (list, tuple)) else str(errors)
+
+
+def _retry_after(response):
+    try:
+        return min(60.0, max(1.0, float(response.headers["Retry-After"])))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        return min(60.0, max(1.0, float(response.headers["X-RateLimit-Reset"]) - time.time()))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return 15.0
+
+
+def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=None):
+    """Письма ящика. max_attempts ограничивает временные сбои, deadline (сек) — всё вместе.
+
+    retry_request повторяется тем же запросом не более 100 раз и не дольше deadline.
+    """
     token = os.getenv("LZT_TOKEN", "").strip()
     if not token:
-        raise Letters2Error("Не задан LZT_TOKEN")
-    params = {"email": mailbox["email"], "password": mailbox["password"], "limit": 50}
+        raise Letters2Fatal("Не задан LZT_TOKEN")
+    # locale нужен, чтобы тексты ошибок приходили на одном языке
+    params = {"email": mailbox["email"], "password": mailbox["password"], "limit": 50, "locale": "en"}
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-    for attempt in range(max_attempts):
+    end = time.monotonic() + (deadline or 180)
+    failures = retries = 0
+
+    def pause(seconds, reason):
+        if time.monotonic() + seconds >= end:
+            raise Letters2Error(f"{reason}; время ожидания истекло") from None
+        time.sleep(seconds)
+
+    def failed(reason):
+        nonlocal failures
+        failures += 1
+        if failures >= max_attempts:
+            raise Letters2Error(reason) from None
+        pause(retry_delay * failures, reason)
+
+    while True:
+        limiter.acquire(end)
+        left = max(1.0, end - time.monotonic())
+        # Исключения requests содержат URL с паролем, поэтому дальше идёт только имя типа.
+        problem = None
         try:
-            response = requests.get(API_URL, params=params, headers=headers, timeout=timeout)
+            response = requests.get(API_URL, params=params, headers=headers,
+                                    timeout=(min(10, left), min(timeout, left)))
         except requests.RequestException as exc:
-            if attempt + 1 == max_attempts:
-                raise Letters2Error(f"Сетевая ошибка LZT ({type(exc).__name__})") from exc
-            time.sleep(retry_delay * (attempt + 1))
+            problem = f"Сетевая ошибка LZT ({type(exc).__name__})"
+        if problem:
+            failed(problem)
             continue
+        status = response.status_code
         try:
             payload = response.json()
-        except ValueError as exc:
-            raise Letters2Error(f"LZT вернул не JSON (HTTP {response.status_code})") from exc
-        errors = payload.get("errors", []) if isinstance(payload, dict) else []
-        error_text = " ".join(map(str, errors)) if isinstance(errors, (list, tuple)) else str(errors)
-        if "retry_request" in error_text.lower():
-            if attempt + 1 == max_attempts:
-                raise Letters2Error("LZT просит повторить запрос; исчерпан лимит повторов")
-            time.sleep(retry_delay * (attempt + 1))
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            if status == 401:
+                raise Letters2Fatal("LZT: неверный или просроченный токен (HTTP 401)")
+            if status == 429:
+                limiter.block(_retry_after(response))
+            failed(f"LZT вернул не JSON-объект (HTTP {status})")
             continue
-        if response.status_code in (401, 403):
-            raise Letters2Error(f"Ошибка авторизации/доступа LZT (HTTP {response.status_code})")
-        if response.status_code == 404:
-            raise Letters2Error("Почта или письма не найдены в LZT")
-        if not response.ok or errors:
-            raise Letters2Error(f"Ошибка LZT (HTTP {response.status_code})")
+        text = _errors(payload).lower()
+        if "retry_request" in text:
+            retries += 1
+            if retries >= RETRY_REQUEST_MAX:
+                raise Letters2Error("LZT просит повторить запрос; исчерпан лимит повторов")
+            pause(retry_delay, "LZT просит повторить запрос")
+            continue
+        if status == 401:
+            raise Letters2Fatal("LZT: неверный или просроченный токен (HTTP 401)")
+        if status == 403:
+            # 403 у этого метода означает не только запрет доступа
+            if "letter" in text and "not found" in text or "письм" in text and "не найден" in text:
+                return []
+            if "not supported" in text or "не поддерж" in text:
+                raise Letters2Fatal("Эта почта не поддерживается Letters 2")
+            if "checking mail" in text or "проверк" in text:
+                failed("LZT не смог проверить почту (пароль неверный или сервис почты недоступен)")
+                continue
+            raise Letters2Fatal("LZT отказал в доступе (HTTP 403): проверьте право market у токена и доступ к API")
+        if status == 429:
+            limiter.block(_retry_after(response))
+            failed("Превышен лимит запросов LZT (HTTP 429)")
+            continue
+        if status >= 500:
+            failed(f"Временная ошибка LZT (HTTP {status})")
+            continue
+        if not response.ok or text:
+            raise Letters2Fatal(f"LZT отклонил запрос (HTTP {status})")
         letters = payload.get("letters")
         if letters is None:
             raise Letters2Error("В ответе LZT отсутствует поле letters")
-        return letters
-    raise Letters2Error("Не удалось получить письма LZT")
+        return list(letters.values()) if isinstance(letters, dict) else letters
+
+
+def mailbox(mailbox_id):
+    box = mailbox_registry().get(str(mailbox_id).lstrip("#"))
+    if not box:
+        raise Letters2Fatal(f"Почтовый идентификатор #{mailbox_id} не настроен")
+    return box
 
 
 def find_code(mailbox_id, *, since):
-    registry = mailbox_registry()
-    mailbox = registry.get(str(mailbox_id))
-    if not mailbox:
-        raise Letters2Error(f"Почтовый идентификатор #{mailbox_id} не настроен")
-    letters = get_letters(mailbox)
-    return extract_epic_code(letters, since)
+    return extract_epic_code(get_letters(mailbox(mailbox_id)), since)

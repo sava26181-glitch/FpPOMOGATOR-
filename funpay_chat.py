@@ -1,5 +1,6 @@
 """Статусы заказов FunPay и сообщение с просьбой об отзыве."""
 import json
+import re
 from enum import Enum
 from types import SimpleNamespace as NS
 import requests
@@ -10,6 +11,16 @@ BASE = "https://funpay.com"
 class enums:
     EventTypes = Enum("EventTypes", "NEW_MESSAGE NEW_ORDER ORDER_STATUS_CHANGED")
     OrderStatuses = Enum("OrderStatuses", "PAID CLOSED REFUNDED")
+
+def _user_id(node):
+    """ID пользователя из ссылки вида https://funpay.com/users/123/."""
+    if node is None:
+        return ""
+    for el in [node, *node.select("[data-href], a[href]")]:
+        found = re.search(r"/users/(\d+)", el.get("data-href") or el.get("href") or "")
+        if found:
+            return found[1]
+    return ""
 
 class Account:
     def __init__(self, golden_key, user_agent):
@@ -102,9 +113,42 @@ class Account:
             classes = item.get("class", [])
             status = "REFUNDED" if "warning" in classes else "PAID" if "info" in classes else "CLOSED"
             price_text = getattr(item.select_one(".tc-price"), "text", "0")
-            price_value = "".join(c for c in price_text if c.isdigit() or c == ".")
+            price_value = re.search(r"\d+(?:\.\d+)?", re.sub(r"\s", "", price_text).replace(",", "."))
+            desc_node = item.select_one(".order-desc")
             result.append(NS(id=order_node.get_text(strip=True).lstrip("#"),
                              buyer_username=buyer_node.get_text(strip=True),
                              status=enums.OrderStatuses[status],
-                             price=float(price_value or 0)))
+                             buyer_id=_user_id(buyer_node),
+                             description=desc_node.get_text(" ", strip=True) if desc_node else "",
+                             price=float(price_value[0]) if price_value else 0.0))
         return result
+
+    def order_page(self, order_id):
+        """Страница заказа: описание лота, покупатель, чат и статус.
+
+        Разметка у FunPay неофициальная: чего не нашли, возвращаем пустым,
+        и выдача кода по такому заказу будет остановлена.
+        """
+        soup = self.page(f"/orders/{order_id}/")
+        marks = " ".join(x.get_text(" ", strip=True).lower() for x in soup.select("span.text-warning, span.text-success"))
+        status = ("REFUNDED" if re.search(r"возврат|повернен|refund", marks)
+                  else "CLOSED" if re.search(r"закрыт|закрит|closed", marks) else "PAID")
+        title = description = ""
+        for item in soup.select(".param-item"):
+            head = item.select_one("h5")
+            if head is None:
+                continue
+            name = head.get_text(" ", strip=True).lower()
+            head.extract()
+            for br in item.select("br"):
+                br.replace_with("\n")
+            text = item.get_text(" ", strip=True)
+            if re.match(r"кратк|коротк|short", name):
+                title = text
+            elif re.match(r"подробн|докладн|детальн|detailed", name):
+                description = text
+        chat = soup.select_one(".chat[data-id]")
+        chat_id = str(chat["data-id"]) if chat and str(chat["data-id"]).isdigit() else ""
+        header = soup.select_one(".chat-header .media-user-name")
+        return NS(id=order_id, title=title, description=description, chat_id=chat_id,
+                  buyer_id=_user_id(header), status=enums.OrderStatuses[status])

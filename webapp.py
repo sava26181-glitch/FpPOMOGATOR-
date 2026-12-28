@@ -1,5 +1,6 @@
 """Мини-приложение: страница и API. Доступ только владельцу (проверка подписи Telegram)."""
 import asyncio, hashlib, hmac, json, logging, os, time
+from pathlib import Path
 from urllib.parse import parse_qsl
 from aiohttp import web
 import autobuy
@@ -7,6 +8,9 @@ import tg_account
 import features
 import stats
 import store
+from redact import redact
+
+HERE = Path(__file__).parent
 
 def snapshot():
     """Собирает статистику и кладёт в базу, чтобы панель открывалась сразу."""
@@ -63,6 +67,12 @@ def lzt_save(body):
     return lzt()
 
 def is_owner(init_data):
+    try:
+        return _is_owner(init_data)
+    except (ValueError, TypeError, AttributeError):  # испорченная подпись — это отказ, а не ошибка сервера
+        return False
+
+def _is_owner(init_data):
     data = dict(parse_qsl(init_data))
     got = data.pop("hash", "")
     check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
@@ -70,7 +80,7 @@ def is_owner(init_data):
     good = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(good, got) or time.time() - int(data.get("auth_date", 0)) > 86400:
         return False
-    return str(json.loads(data.get("user", "{}")).get("id")) == os.environ["OWNER_ID"]
+    return str(json.loads(data.get("user", "{}")).get("id")) == os.environ["OWNER_ID"].strip()
 
 async def start(load_form, create_lot):
     def state():
@@ -137,13 +147,14 @@ async def start(load_form, create_lot):
             result = await asyncio.to_thread(act, request.match_info["name"], await request.json())
             return web.json_response(result)
         except Exception as e:
-            return web.json_response({"error": str(e)[:300]}, status=400)
+            logging.warning("api %s: %s", request.match_info["name"], type(e).__name__, exc_info=True)
+            return web.json_response({"error": redact(e)[:300] or type(e).__name__}, status=400)
 
     async def index(request):
-        return web.FileResponse("app.html")
+        return web.FileResponse(HERE / "app.html")
 
     async def tg_page(request):
-        return web.FileResponse("tg.html")
+        return web.FileResponse(HERE / "tg.html")
 
     async def tg_api(request):
         if not is_owner(request.headers.get("X-Init-Data", "")):
@@ -152,11 +163,14 @@ async def start(load_form, create_lot):
             step = await tg_account.web_step(request.match_info["step"], await request.json())
             return web.json_response({"next": step})
         except Exception as e:
-            return web.json_response({"error": str(e)[:300]}, status=400)
+            return web.json_response({"error": redact(e)[:300] or type(e).__name__}, status=400)
+
+    async def health(request):
+        return web.json_response({"ok": True})
 
     app = web.Application()
     app.add_routes([web.get("/tg", tg_page), web.post("/tg/{step}", tg_api)])
-    app.add_routes([web.get("/", index), web.post("/api/{name}", api)])
+    app.add_routes([web.get("/", index), web.get("/healthz", health), web.post("/api/{name}", api)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000"))).start()

@@ -20,13 +20,20 @@ def make(session=""):
 async def web_step(step, body):
     """Шаги входа с веб-страницы. Код нельзя слать в чат: Telegram его аннулирует."""
     if step == "phone":
+        if not (os.getenv("TG_API_ID") and os.getenv("TG_API_HASH")):
+            raise RuntimeError("Не заданы TG_API_ID и TG_API_HASH")
+        old = login.pop("client", None)
+        if old:  # прошлая незавершённая попытка
+            await old.disconnect()
         client = make()
         await client.connect()
         phone = body["value"].strip()
         sent = await client.send_code_request(phone)
         login.update(client=client, phone=phone, hash=sent.phone_code_hash)
         return "code"
-    client = login["client"]
+    client = login.get("client")
+    if client is None:  # сервер перезапустился посреди входа
+        raise RuntimeError("Вход прерван, откройте окно заново и введите номер")
     if step == "code":
         try:
             await client.sign_in(login["phone"], body["value"].strip(), phone_code_hash=login["hash"])
@@ -34,6 +41,8 @@ async def web_step(step, body):
             return "password"
     elif step == "password":
         await client.sign_in(password=body["value"])
+    else:
+        raise RuntimeError("Неизвестный шаг входа")
     await asyncio.to_thread(store.set_setting, "tg_session", client.session.save())
     await client.disconnect()
     login.clear()
@@ -53,7 +62,10 @@ async def session_client():
 
 
 async def tglogin(m: Message):
-    url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/tg"
+    base = os.getenv("RENDER_EXTERNAL_URL")
+    if not base:
+        return await m.answer("Не задан RENDER_EXTERNAL_URL: страница входа недоступна")
+    url = base.rstrip("/") + "/tg"
     await m.answer("Вход в аккаунт для Crypto Bot", reply_markup=InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Войти по номеру", web_app=WebAppInfo(url=url))]]))
 

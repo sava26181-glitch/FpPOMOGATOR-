@@ -81,14 +81,14 @@ function lzt(d){extra=d.f.extra||{};$('day').textContent=`Сегодня: ${Math
 const saveF=async body=>lzt(await api('lzt_save',body));
 const fields=()=>Object.fromEntries([...document.querySelectorAll('[data-f]')].map(i=>[i.dataset.f,i.value]));
 $('savef').onclick=async()=>{await saveF({f:fields()});say('Сохранено')};
-$('auto').onchange=e=>{const on=e.target.checked,go=()=>saveF({auto:on});if(!on)return go();tg.showConfirm('Включить авто-режим? Без режима теста он тратит деньги.',ok=>ok?go():e.target.checked=false)};
-$('dry').onchange=e=>{const on=e.target.checked,go=()=>saveF({f:{dry:on?1:0}});if(on)return go();tg.showConfirm('Выключить тест? Покупки станут настоящими.',ok=>ok?go():e.target.checked=true)};
+$('auto').onchange=e=>{const on=e.target.checked,go=()=>saveF({auto:on}).catch(()=>{e.target.checked=!on});if(!on)return go();tg.showConfirm('Включить авто-режим? Без режима теста он тратит деньги.',ok=>ok?go():e.target.checked=false)};
+$('dry').onchange=e=>{const on=e.target.checked,go=()=>saveF({f:{dry:on?1:0}}).catch(()=>{e.target.checked=!on});if(on)return go();tg.showConfirm('Выключить тест? Покупки станут настоящими.',ok=>ok?go():e.target.checked=true)};
 let extra={};
 $('lf').onclick=async()=>{const {fields}=await api('fields',{node:document.querySelector('[data-f=node]').value});
   $('lfields').replaceChildren(...Object.entries(fields).filter(([k])=>!/summary|desc|payment_msg|images/.test(k)).map(([k,o])=>{const i=el(o?'select':'input');if(o)i.append(...['',...o].map(v=>el('option',{value:v,textContent:v||'—'})));i.value=extra[k]||'';
     i.onchange=async()=>{extra[k]=i.value;await saveF({extra})};return el('label',{className:'m'},k.slice(7,-1),i)}))};
 $('find').onclick=async()=>{const b=$('find');b.disabled=true;try{await saveF({f:fields()});const {items,why}=await api('lzt_find');
-  $('found').replaceChildren(...(items.length?items.map(x=>{const btn=el('button',{className:'main',textContent:`Купить за ${Math.round(x.price)} ₽`,onclick:()=>tg.showConfirm(`Купить #${x.id} за ${Math.round(x.price)} ₽?`,async ok=>{if(!ok)return;btn.disabled=true;await api('lzt_buy',{id:x.id});say('Готово. Результат в чате с ботом.');api('lzt').then(lzt)})});
+  $('found').replaceChildren(...(items.length?items.map(x=>{const btn=el('button',{className:'main',textContent:`Купить за ${Math.round(x.price)} ₽`,onclick:()=>tg.showConfirm(`Купить #${x.id} за ${Math.round(x.price)} ₽?`,async ok=>{if(!ok)return;btn.disabled=true;await api('lzt_buy',{id:x.id});say('Покупка запущена. Результат придёт в чат с ботом.');api('lzt').then(lzt)})});
     return el('div',{className:'g'},el('b',{textContent:x.title}),el('div',{className:'m',textContent:'Скинов: '+x.skins}),btn)}):[el('div',{className:'g',textContent:why||'Ничего не найдено',style:'white-space:pre-line'})]))}finally{b.disabled=false}};
 $('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;try{await home('refresh')}finally{b.disabled=false}};
 $('up').onclick=async()=>say((await api('raise')).lines.join('\n'));

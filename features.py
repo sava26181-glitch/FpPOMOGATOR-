@@ -13,12 +13,37 @@ def clean(text):
     text = re.sub(r"(?i)(парол\w*|password|pass|код\w*)(\s*[:=-]\s*)\S+", r"\1\2[скрыто]", text)
     return re.sub(r"\b\d{4,8}\b|\S+@\S+:\S+", "[скрыто]", text)
 
-def allowed(chat_id):
-    """Не больше 6 сообщений в минуту с чата и 300 запросов к ИИ в сутки."""
+def limit(chat_id):
+    """Не больше 6 сообщений в минуту с чата и 300 запросов к ИИ в сутки.
+
+    Возвращает "minute", "day" или None. Отклонённые сообщения суточный лимит не тратят.
+    """
     now, day = time.time(), time.strftime("%Y-%m-%d")
-    hits[chat_id] = [t for t in hits.get(chat_id, []) if now - t < 60] + [now]
+    for old in [k for k, v in hits.items() if now - v[-1] > 60]:
+        del hits[old]
+    for old in [k for k in daily if k != day]:
+        del daily[old]
+    recent = [t for t in hits.get(chat_id, []) if now - t < 60]
+    if len(recent) >= 6:
+        return "minute"
+    if daily.get(day, 0) >= 300:
+        return "day"
+    hits[chat_id] = recent + [now]
     daily[day] = daily.get(day, 0) + 1
-    return len(hits[chat_id]) <= 6 and daily[day] <= 300
+    return None
+
+def allowed(chat_id):
+    return limit(chat_id) is None
+
+_told = {}
+
+def once_a_day(chat_id):
+    """True только при первом обращении за сутки."""
+    day = time.strftime("%Y-%m-%d")
+    if _told.get(chat_id) == day:
+        return False
+    _told[chat_id] = day
+    return True
 
 def unsafe(answer):
     """Ответ уводит за пределы FunPay или раскрывает настройки."""
@@ -72,10 +97,13 @@ def raise_lots():
         if not button:
             result.append(f"{node}: кнопка поднятия не найдена")
             continue
-        r = acc.http.post("https://funpay.com/lots/raise", timeout=20,
-                          headers={"x-requested-with": "XMLHttpRequest"},
-                          data={"game_id": button["data-game"], "node_id": button["data-node"]}).json()
-        result.append(f"{node}: {r.get('msg') or ('нужно подтверждение на сайте' if r.get('modal') else 'отправлено')}")
+        try:  # сбой одного раздела не должен мешать остальным
+            r = acc.http.post("https://funpay.com/lots/raise", timeout=20,
+                              headers={"x-requested-with": "XMLHttpRequest"},
+                              data={"game_id": button["data-game"], "node_id": button["data-node"]}).json()
+            result.append(f"{node}: {r.get('msg') or ('нужно подтверждение на сайте' if r.get('modal') else 'отправлено')}")
+        except (requests.RequestException, ValueError, KeyError) as e:
+            result.append(f"{node}: ошибка {type(e).__name__}")
     return result or ["Укажите номера разделов в настройках"]
 
 async def loop():

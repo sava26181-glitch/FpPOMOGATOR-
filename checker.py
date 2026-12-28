@@ -182,9 +182,6 @@ def main():
     except (ValueError, requests.RequestException) as e:
         sys.exit(str(e))
 
-if __name__ == "__main__":
-    main()
-
 def run_text(text, out="."):
     """Без токена: ищет названия предметов в скопированном тексте."""
     wanted = {p.strip().lower() for p in re.split(r"[\n\r\t,;|•]+", text) if p.strip()}
@@ -214,3 +211,6 @@ def run_text(text, out="."):
     if not files:
         raise ValueError("Не нашёл ни одного названия. Каждое должно быть с новой строки или через запятую")
     return files
+
+if __name__ == "__main__":
+    main()

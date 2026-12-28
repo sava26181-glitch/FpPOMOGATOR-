@@ -4,7 +4,14 @@ Telegram-бот: создаёт лоты FunPay из сообщения.
 Переменные окружения: BOT_TOKEN, GOLDEN_KEY, OWNER_ID (ваш Telegram ID)
 Запуск:     python funpay_lot_bot.py
 """
-import asyncio, json, os
+import asyncio, json, logging, os
+
+REQUIRED = ("BOT_TOKEN", "OWNER_ID", "GOLDEN_KEY", "DATABASE_URL", "LZT_TOKEN")
+if __name__ == "__main__":  # до остальных импортов: им эти переменные нужны сразу
+    missing = [name for name in REQUIRED if not os.getenv(name)]
+    if missing:
+        raise SystemExit("Не заданы переменные окружения: " + ", ".join(missing))
+
 import requests
 import webapp
 import stats
@@ -17,6 +24,8 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 import funpay_helper
+import orders
+from redact import setup_logging
 
 BASE = "https://funpay.com"
 OWNER = int(os.environ["OWNER_ID"])
@@ -86,7 +95,10 @@ def create_lot(lot):
     r = session.post(BASE + "/lots/offerSave", data=data, timeout=20, headers={
         "x-requested-with": "XMLHttpRequest", "x-csrf-token": header_csrf})
     r.raise_for_status()
-    answer = r.json()
+    try:
+        answer = r.json()
+    except ValueError:
+        raise ValueError("FunPay ответил не JSON. Проверьте, не появился ли лот, прежде чем повторять") from None
     if answer.get("error") or answer.get("errors"):
         raise ValueError(f"FunPay отклонил лот: {answer.get('errors') or answer.get('msg') or answer.get('error')}")
 
@@ -204,9 +216,14 @@ async def preview(m: Message):
 
 @dp.callback_query()
 async def confirm(c: CallbackQuery):
-    lot = pending.pop(c.message.message_id, None)
     await c.answer()
-    await c.message.edit_reply_markup(reply_markup=None)
+    if c.message is None:
+        return
+    lot = pending.pop(c.message.message_id, None)
+    try:
+        await c.message.edit_reply_markup(reply_markup=None)
+    except Exception:  # кнопки уже убраны: на создание лота это не влияет
+        logging.warning("не удалось убрать кнопки")
     if c.data != "ok" or lot is None:
         return await c.message.answer("Отменено.")
     try:
@@ -216,13 +233,21 @@ async def confirm(c: CallbackQuery):
         await c.message.answer(f"Не получилось: {e}")
 
 async def main():
+    setup_logging()
     init()
+    orders.init()
     bot = Bot(os.environ["BOT_TOKEN"])
+    # до запуска панели: покупку можно начать сразу после открытия Mini App
+    autobuy._create_lot = create_lot
+    autobuy._send = lambda t, **kw: bot.send_message(OWNER, t[:4000], **kw)
     await webapp.start(load_form, create_lot)
     url = os.getenv("RENDER_EXTERNAL_URL")
     if url:
-        await bot.set_chat_menu_button(chat_id=OWNER, menu_button=MenuButtonWebApp(
-            text="Панель", web_app=WebAppInfo(url=url)))
+        try:
+            await bot.set_chat_menu_button(chat_id=OWNER, menu_button=MenuButtonWebApp(
+                text="Панель", web_app=WebAppInfo(url=url)))
+        except Exception:  # без кнопки бот всё равно должен работать
+            logging.exception("Кнопка панели не установлена")
     funpay_helper.start()
     auto = asyncio.create_task(autobuy.auto_loop(lambda t, **kw: bot.send_message(OWNER, t[:4000], **kw), create_lot))
     await dp.start_polling(bot)
