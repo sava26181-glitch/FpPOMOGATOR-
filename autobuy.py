@@ -32,8 +32,8 @@ import withdraw as withdraw_module
 from purchase_validation import mail_problem
 
 log = logging.getLogger("autobuy")
-BASES = ("https://api.lzt.market",)
-OWNER = int(os.environ["OWNER_ID"])
+BASES = ("https://api.lzt.market",)  # официальный API host из документации
+OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
 DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
             "skins": 1, "markup": 40, "node": "248", "spend": 1000, "buys": 2,
             "seller": 1, "dry": 1, "extra": {}, "link": ""}
@@ -41,16 +41,16 @@ DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500
 _buy_lock = asyncio.Lock()
 _publish_lock = asyncio.Lock()
 _create_lot = None
-_load_form = None
-_lot_exists = None
-_send = None
-_shown = set()
-_background_tasks = set()
-_deals_lock = threading.RLock()
+_load_form = None   # проверка формы лота до загрузки картинок
+_lot_exists = None  # есть ли уже такой лот на FunPay
+_send = None  # задаётся при запуске в funpay_lot_bot.main
+_shown = set()  # что авто-режим уже показал в dry-run
+_background_tasks = set()  # удерживаем фоновые покупки до завершения
+_deals_lock = threading.RLock()  # сделки меняют несколько потоков: читать и писать только вместе
 
 
 class LZTError(Exception):
-    refused = False
+    refused = False  # True: LZT сам отказал, операция точно не выполнена
 
 
 # ---------- хранилище ----------
@@ -67,6 +67,7 @@ def save(key, value):
 
 
 def edit_deals(change):
+    """Атомарно меняет список сделок: change(deals) правит его или возвращает новый."""
     with _deals_lock:
         deals = load("lzt_deals", [])
         result = change(deals)
@@ -80,6 +81,7 @@ def filters():
 
 
 def today():
+    # Render обычно работает в UTC; отчёты проекта ведутся по UTC+5.
     current_day = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
     s = load("lzt_day", {})
     if s.get("date") != current_day:
@@ -89,6 +91,7 @@ def today():
 
 # ---------- API ----------
 def api(method, path, retry=True, **kw):
+    """Вызов официального LZT API с конечными таймаутами и безопасными retry."""
     token = os.environ.get("LZT_TOKEN", "").strip()
     if not token:
         raise LZTError("Не задан LZT_TOKEN")
@@ -160,14 +163,16 @@ def cosmetic_id(name, kind):
             raise LZTError(f"Не нашёл предмет: {name} (нужно английское название)")
         cache[key] = r.json()["data"]["id"].lower()
         save("cosmetic_ids", cache)
-    return cache[key].removeprefix("eid_")
+    return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
 
 
 def safe(item):
+    """Все происхождения допускаются."""
     return True
 
 
 def link_params(link):
+    """Фильтры из ссылки сайта: названия параметров совпадают с API."""
     skip = ("currency", "page")
     params = [p for p in parse_qsl(urlsplit(link.strip()).query) if p[0] not in skip]
     if not params:
@@ -176,6 +181,7 @@ def link_params(link):
 
 
 def build_params(f):
+    """Фильтры из ссылки, поверх них то, что заполнено в полях ниже."""
     params = link_params(f["link"]) if f["link"] else [
         ("currency", "rub"), ("order_by", "price_to_up")]
     mine = {"pmax": f["max"], "smin": f["skins"], "daybreak": f["days"],
@@ -192,6 +198,7 @@ def build_params(f):
 
 
 def collages(item_id):
+    """Ваши коллажи из checker.py, сжатые в JPEG."""
     with tempfile.TemporaryDirectory() as tmp:
         result = []
         paths = checker.run(f"https://lzt.market/{item_id}/", tmp)
@@ -211,6 +218,7 @@ def collages(item_id):
 
 
 def images(item_id):
+    """Получает изображения быстро; тяжёлые коллажи включаются отдельно."""
     if os.getenv("LZT_ENABLE_COLLAGES", "0").lower() in ("1", "true", "yes"):
         try:
             return collages(item_id)
@@ -227,65 +235,9 @@ def images(item_id):
         return [x for x in pool.map(fetch, ("skins", "pickaxes")) if x]
 
 
-# ---------- CSRF: свежий токен перед каждой записью ----------
-def _fresh_csrf(acc, node_id):
-    """Забирает свежую пару csrf_token + form_created_at из формы offerEdit.
-
-    FunPay ротирует csrf_token на каждый GET формы. Кэшировать нельзя.
-    """
-    try:
-        r = acc.http.get(f"https://funpay.com/lots/offerEdit?node={node_id}", timeout=30)
-        r.raise_for_status()
-    except Exception as e:
-        raise RuntimeError(f"FunPay не отдал форму offerEdit: {type(e).__name__}") from None
-
-    html = r.text
-    csrf = None
-    created = None
-
-    # 1) data-app-data на странице
-    m = re.search(r'data-app-data="([^"]+)"', html)
-    if m:
-        try:
-            app = json.loads(m.group(1).replace("&quot;", '"'))
-            csrf = app.get("csrf-token") or app.get("csrf_token")
-        except Exception:
-            pass
-
-    # 2) скрытое поле формы
-    if not csrf:
-        m = re.search(r'name="csrf_token"\s+value="([^"]+)"', html)
-        if m:
-            csrf = m.group(1)
-
-    # 3) form_created_at
-    m = re.search(r'name="form_created_at"\s+value="([^"]+)"', html)
-    if m:
-        created = m.group(1)
-
-    if not csrf:
-        raise RuntimeError("FunPay не выдал csrf_token в форме offerEdit")
-    return csrf, created
-
-
-def _with_csrf(acc, node_id):
-    """Возвращает (csrf, created) и обновляет acc.csrf для заголовка x-csrf-token."""
-    csrf, created = _fresh_csrf(acc, node_id)
-    acc.csrf = csrf  # чтобы upload_images и _create_lot использовали тот же токен
-    return csrf, created
-
-
 def upload_images(pictures):
-    """Загружает картинки на FunPay и возвращает их номера для лота.
-
-    CSRF обновляется перед каждой загрузкой: FunPay ротирует токен.
-    """
+    """Загружает картинки на FunPay и возвращает их номера для лота."""
     acc, ids = features.account(), []
-    node = filters()["node"]
-    try:
-        _with_csrf(acc, node)
-    except Exception as e:
-        log.warning("CSRF для загрузки картинок не получен: %s", e)
     for n, picture in enumerate(pictures[:3]):
         kind, ext = ("png", "png") if picture.startswith(b"\x89PNG") else ("jpeg", "jpg")
         try:
@@ -301,6 +253,7 @@ def upload_images(pictures):
 
 
 def diagnose(f):
+    """Добавляет фильтры по одному и показывает, на каком пропадают аккаунты."""
     if f["link"]:
         params = build_params(f)
         found = api("GET", "/epicgames", params=params).get("items", [])
@@ -406,11 +359,13 @@ async def wallet_cmd(m: Message, command: CommandObject):
 
 
 def preflight_item(item_id, expected_price):
+    """Run the non-purchasing validation sequence before confirm-buy."""
     from lzt_purchase import preflight_item as _preflight
     return _preflight(item_id, expected_price, api, price_of)
 
 
 def start_buy(item_id):
+    """Запускает покупку в фоне, чтобы Mini App не держал HTTP-запрос открытым."""
     task = asyncio.create_task(buy(item_id), name=f"lzt-buy-{item_id}")
     _background_tasks.add(task)
     def _finished(done):
@@ -550,6 +505,7 @@ EMOJI = ["☂️", "🔥", "💎", "⭐", "👑", "⚡", "🎯", "🚀", "🍀",
 
 
 def emoji(tag):
+    """Свой значок у каждого лота: по очереди по номеру метки."""
     return EMOJI[int(re.sub(r"\D", "", tag) or 0) % len(EMOJI)]
 
 
@@ -559,6 +515,7 @@ PHRASES = [("ТОП АККАУНТ", "TOP ACCOUNT"), ("ОТЛИЧНЫЙ ВЫБО
 
 
 def title(d, names, tag, lang=0):
+    """Значок, фраза для небольших аккаунтов, редкое, почта, значок и метка."""
     red = {row.split("|")[0] for row in checker.TOP}
     groups = (checker.ESPORT_LABEL, "ESPORTS SKINS")
     labels = [n for n in names if n in groups]
@@ -669,32 +626,10 @@ async def _publish(item_id):
     lot = lot_data(d, f)
     if ids:
         lot["fields[images]"] = ",".join(ids)
-
-    # CSRF: свежий токен перед сохранением + один авто-ретрай при ошибке CSRF
-    acc = features.account()
-    csrf_error = ("Обновите страницу", "csrf", "CSRF", "golden_key")
-    last_err = None
-    for attempt in range(2):
-        try:
-            csrf, created = await asyncio.to_thread(_with_csrf, acc, f["node"])
-            lot["csrf_token"] = csrf
-            if created:
-                lot["form_created_at"] = created
-            await asyncio.wait_for(asyncio.to_thread(_create_lot, lot), timeout=180)
-            last_err = None
-            break
-        except Exception as e:
-            last_err = e
-            msg = str(e)
-            if attempt == 0 and any(k in msg for k in csrf_error):
-                log.warning("CSRF устарел для %s, обновляю и повторяю: %s", item_id, msg[:120])
-                await asyncio.sleep(2)
-                continue
-            raise
-
-    if last_err is not None:
-        raise last_err
-
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_create_lot, lot), timeout=180)
+    except asyncio.TimeoutError:
+        raise RuntimeError("FunPay не ответил за 3 минуты. Проверьте свои лоты перед повтором") from None
     update_deal(item_id, listed=True)
     await _send(f"Лот {item_id} выставлен: {d['sell']} ₽, картинок {len(ids)} из {len(pictures)}.")
 
