@@ -24,6 +24,7 @@ import checker
 import features
 import store
 import letters2
+from purchase_validation import mail_problem
 
 log = logging.getLogger("autobuy")
 BASES = ("https://api.lzt.market",)  # официальный API host из документации
@@ -37,6 +38,7 @@ _publish_lock = asyncio.Lock()
 _create_lot = None
 _send = None
 _shown = set()  # что авто-режим уже показал в dry-run
+_background_tasks = set()  # удерживаем фоновые покупки до завершения
 
 
 class LZTError(Exception):
@@ -204,30 +206,37 @@ def collages(item_id):
 
 
 def images(item_id):
-    """Коллажи, а если не вышло, готовые картинки LZT."""
-    try:
-        return collages(item_id)
-    except Exception:
-        log.warning("коллажи не получились для %s", item_id, exc_info=True)
-    result = []
-    for kind in ("skins", "pickaxes", "dances", "gliders"):
+    """Получает изображения быстро; тяжёлые коллажи включаются отдельно.
+
+    checker.run может скачивать сотни иконок по 30 секунд каждая. Поэтому
+    в торговом потоке он выключен по умолчанию и не должен задерживать лот.
+    """
+    if os.getenv("LZT_ENABLE_COLLAGES", "0").lower() in ("1", "true", "yes"):
         try:
-            data = api("GET", f"/{item_id}/image", params={"type": kind})
-            result.append(base64.b64decode(data["base64"].split(",")[-1]))
+            return collages(item_id)
         except Exception:
-            log.warning("нет картинки %s для %s", kind, item_id, exc_info=True)
-        time.sleep(1)
+            log.warning("коллажи не получились для %s; использую изображения LZT", item_id,
+                        exc_info=True)
+    result = []
+    for kind in ("skins", "pickaxes"):
+        try:
+            data = api("GET", f"/{item_id}/image", retry=False, params={"type": kind})
+            encoded = data.get("base64")
+            if encoded:
+                result.append(base64.b64decode(encoded.split(",")[-1]))
+        except Exception:
+            log.warning("нет картинки %s для %s", kind, item_id)
     return result
 
 
 def upload_images(pictures):
     """Загружает картинки на FunPay и возвращает их номера для лота."""
     acc, ids = features.account(), []
-    for n, picture in enumerate(pictures):
+    for n, picture in enumerate(pictures[:3]):
         kind, ext = ("png", "png") if picture.startswith(b"\x89PNG") else ("jpeg", "jpg")
         try:
             r = acc.http.post(
-                "https://funpay.com/file/addOfferImage", timeout=60,
+                "https://funpay.com/file/addOfferImage", timeout=18,
                 headers={"x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf},
                 files={"file": (f"{n}.{ext}", picture, f"image/{kind}")},
                 data={"file_id": "0"})
@@ -345,6 +354,20 @@ def preflight_item(item_id, expected_price):
     return _preflight(item_id, expected_price, api, price_of)
 
 
+def start_buy(item_id):
+    """Запускает покупку в фоне, чтобы Mini App не держал HTTP-запрос открытым."""
+    task = asyncio.create_task(buy(item_id), name=f"lzt-buy-{item_id}")
+    _background_tasks.add(task)
+    def _finished(done):
+        _background_tasks.discard(done)
+        try:
+            done.result()
+        except Exception:
+            log.exception("background purchase failed for %s", item_id)
+    task.add_done_callback(_finished)
+    return task
+
+
 async def buy(item_id):
     async with _buy_lock:
         f = filters()
@@ -415,7 +438,11 @@ async def buy(item_id):
         }
         save("lzt_deals", load("lzt_deals", [])[-99:] + [record])
         await _send(f"Куплен {item_id} за {price:.0f} ₽\n{secret}")
-        problem = await asyncio.to_thread(mail_problem, secret)
+        await _send(f"Покупка {item_id} сохранена. Проверяю доступ к почте перед публикацией…")
+        try:
+            problem = await asyncio.wait_for(asyncio.to_thread(mail_problem, secret), timeout=24)
+        except asyncio.TimeoutError:
+            problem = "проверка Letters 2 превысила лимит 24 секунды"
         if problem:
             button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                 text="Всё равно выставить", callback_data=f"lztr:{item_id}")]])
@@ -423,21 +450,6 @@ async def buy(item_id):
                                "Проверьте почту на LZT и, если она невалидна, откройте жалобу.",
                                reply_markup=button)
         await publish(item_id)
-
-
-def mail_problem(secret):
-    """Пробует открыть почту купленного аккаунта. None, если письма читаются."""
-    parts = secret.rsplit(":", 2)
-    if len(parts) != 3 or "@" not in parts[1]:
-        return "в данных аккаунта нет почты с паролем"
-    reason = None
-    for base in BASES:
-        try:
-            lzt_get(base, "/letters2", {"email": parts[1], "password": parts[2], "limit": 10})
-            return None
-        except Exception as e:
-            reason = str(e)[:300] if type(e) is RuntimeError else type(e).__name__
-    return reason.replace(parts[2], "***") if parts[2] else reason
 
 
 def update_deal(item_id, **changes):
@@ -546,7 +558,17 @@ async def publish(item_id):
         if not f["node"]:
             return await _send("Не задан раздел FunPay", reply_markup=retry)
         try:
-            pictures = await asyncio.to_thread(images, item_id)
+            await _send(f"Готовлю публикацию лота {item_id}…")
+            # Изображения необязательны: таймаут не должен блокировать продажу.
+            try:
+                pictures = await asyncio.wait_for(asyncio.to_thread(images, item_id), timeout=42)
+            except asyncio.TimeoutError:
+                log.warning("image preparation timed out for %s; publishing without images", item_id)
+                pictures = []
+            except Exception:
+                log.warning("image preparation failed for %s; publishing without images", item_id,
+                            exc_info=True)
+                pictures = []
             if not d.get("tag"):  # короткая метка: по ней находим продажу
                 number = load("lzt_tag", 0) + 1
                 save("lzt_tag", number)
@@ -555,13 +577,15 @@ async def publish(item_id):
             d["gold"] = checker.LAST.get(str(item_id), [])
             lot = lot_data(d, f)
             try:
-                ids = await asyncio.to_thread(upload_images, pictures)
-            except Exception:
-                log.exception("images")
+                ids = await asyncio.wait_for(asyncio.to_thread(upload_images, pictures), timeout=38) if pictures else []
+            except (Exception, asyncio.TimeoutError):
+                log.warning("image upload failed/timed out for %s; publishing without images", item_id,
+                            exc_info=True)
                 ids = []
             if ids:
                 lot["fields[images]"] = ",".join(ids)
-            await asyncio.to_thread(_create_lot, lot)
+            # Создание лота — критический шаг; HTTP внутри create_lot ограничен 20 сек.
+            await asyncio.wait_for(asyncio.to_thread(_create_lot, lot), timeout=68)
         except Exception as e:
             log.exception("create_lot")
             return await _send(f"Не смог выставить лот: {e}"[:4000], reply_markup=retry)
@@ -914,7 +938,7 @@ async def collage(m: Message, command: CommandObject):
         pictures = await asyncio.to_thread(collages, int(found[1]))
     except Exception as e:
         return await m.answer(f"Не получилось: {e}"[:4000])
-    for n, picture in enumerate(pictures):
+    for n, picture in enumerate(pictures[:3]):
         await m.answer_document(BufferedInputFile(picture, f"inventory{n + 1}.jpg"))
 
 

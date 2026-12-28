@@ -126,8 +126,11 @@ async def start(load_form, create_lot):
             return web.json_response({"error": "Откройте приложение через кнопку бота"}, status=403)
         try:
             if request.match_info["name"] == "lzt_buy":
-                await autobuy.buy(int((await request.json())["id"]))
-                return web.json_response({"ok": True})
+                item_id = int((await request.json())["id"])
+                autobuy.start_buy(item_id)
+                return web.json_response({"ok": True, "started": True,
+                                          "message": "Покупка запущена. Этапы и результат придут в Telegram."},
+                                         status=202)
             if request.match_info["name"] == "lzt_publish":
                 await autobuy.publish((await request.json())["id"])
                 return web.json_response({"ok": True})
