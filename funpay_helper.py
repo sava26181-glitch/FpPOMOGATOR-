@@ -106,7 +106,7 @@ def ask_ai(history, cfg):
     return text
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36"
-histories, asked, sent, paused = {}, set(), set(), {}
+histories, asked, sent = {}, set(), set()
 CALL = re.compile(r"!продавец|позов\w+ (продавца|оператора|человека)|(к|нужен) (продавцу|продавец|оператор|человек)|а не к тебе", re.I)
 HELLO = re.compile(r"^\s*(здравствуйте|здравствуй|привет|добрый (день|вечер))[!,.\s]*", re.I)
 
@@ -119,15 +119,10 @@ async def on_message(client, m):
     if m.author_id == 0 or m.is_system or not m.text:
         return
     if m.author_id == client.user_id:
-        if m.text.strip() not in sent:  # написали вы сами: бот молчит 30 минут
-            paused[m.chat_id] = time.time() + 1800
         return
 
     features.CHATS.pop(m.chat_id, None)
     features.CHATS[m.chat_id] = {"name": str(getattr(m, "author", None) or f"Чат {m.chat_id}"), "text": m.text[:200]}
-    if f" {m.chat_id}," in cfg["blacklist"]:
-        return
-
     async def send(chat_id, text):
         sent.add(text.strip())
         await client.chats.send_message(chat_id, text)
@@ -136,10 +131,9 @@ async def on_message(client, m):
     if await autobuy.buyer_code(m.chat_id, m.text, send):
         return
 
-    if paused.get(m.chat_id, 0) > time.time():
+    if f" {m.chat_id}," in cfg["blacklist"]:  # вы отключили бота в этом чате
         return
     if CALL.search(m.text):
-        paused[m.chat_id] = time.time() + 1800
         await send(m.chat_id, "Позвал продавца, он ответит здесь.")
         await asyncio.to_thread(notify, f"Зовут продавца, чат {m.chat_id}:\n{m.text}")
         return
@@ -167,7 +161,6 @@ async def on_message(client, m):
         history.pop()
         await send(m.chat_id, STUB)
     elif "ОПЕРАТОР" in answer:
-        paused[m.chat_id] = time.time() + 1800
         await send(m.chat_id, "Передал вопрос продавцу, он ответит здесь.")
         await asyncio.to_thread(notify, f"Нужен ваш ответ в чате {m.chat_id}:\n{m.text}")
     elif HELLO.sub("", answer):

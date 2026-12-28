@@ -35,7 +35,8 @@ def dashboard():
             **json.loads(store.settings().get("dash_cache", "{}")),
             "name": status.split(" (")[0], "online": status != "не подключён",
             "events": features.EVENTS,
-            "chats": [{"id": str(k), **v} for k, v in reversed(list(features.CHATS.items()))][:15]}
+            "chats": [{"id": str(k), **v, "off": f" {k}," in store.settings()["blacklist"]}
+                      for k, v in reversed(list(features.CHATS.items()))][:15]}
 
 def lzt():
     return {"f": autobuy.filters(), "auto": autobuy.load("lzt_auto", False),
@@ -109,7 +110,9 @@ async def start(load_form, create_lot):
             features.reply(body["id"], body["text"][:1000])
             return {"ok": True}
         elif name == "block":
-            store.set_setting("blacklist", store.settings()["blacklist"] + f" {body['id']},")
+            mark = f" {body['id']},"
+            muted = store.settings()["blacklist"].replace(mark, "")
+            store.set_setting("blacklist", muted + (mark if body["off"] else ""))
         elif name == "stats":
             return {"text": stats.report()}
         elif name == "lot":

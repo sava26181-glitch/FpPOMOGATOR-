@@ -68,7 +68,7 @@ function render(h){try{localStorage.dash=JSON.stringify(h)}catch(e){}
   $('list').replaceChildren(...(h.chats.length?h.chats.map(c=>{const i=el('input',{placeholder:'Ответить'});
     return el('div',{className:'g'},el('b',{textContent:c.name}),el('div',{className:'m',textContent:c.text}),i,
       el('button',{textContent:'Отправить',onclick:async()=>{if(!i.value.trim())return;await api('reply',{id:c.id,text:i.value});i.value='';say('Отправлено')}}),' ',
-      el('button',{textContent:'В чёрный список',onclick:()=>tg.showConfirm('Бот перестанет отвечать этому покупателю. Продолжить?',ok=>ok&&api('block',{id:c.id}))}))}):[el('div',{className:'g',textContent:'Сообщений после запуска ещё не было'})]))}
+      el('button',{textContent:c.off?'Включить бота':'Отключить бота',onclick:async()=>{await api('block',{id:c.id,off:!c.off});home()}}),c.off?el('div',{className:'m',textContent:'Бот в этом чате отключён'}):'')}):[el('div',{className:'g',textContent:'Сообщений после запуска ещё не было'})]))}
 document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const t=b.dataset.go;document.querySelectorAll('section').forEach(x=>x.hidden=x.id!==t);
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===t));if(t==='home'||t==='chats')home();if(t==='buy')api('lzt').then(lzt);tg.HapticFeedback?.selectionChanged()});
 const nums={max:'Макс. цена ₽',skins:'Мин. скинов',days:'Отлёга, дней',markup:'Наценка %',node:'Раздел FunPay',spend:'Лимит ₽ в день',buys:'Покупок в день',seller:'С одного продавца'};

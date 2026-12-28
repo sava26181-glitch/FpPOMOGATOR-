@@ -63,7 +63,6 @@ def reply(chat_id, text):
     import funpay_helper as h
     h.sent.add(text.strip())
     account().send_message(int(chat_id) if str(chat_id).isdigit() else chat_id, text)
-    h.paused[int(chat_id) if str(chat_id).isdigit() else chat_id] = time.time() + 1800
 
 def raise_lots():
     """Поднимает лоты разделов из настройки raise_nodes. Возвращает ответы FunPay."""
