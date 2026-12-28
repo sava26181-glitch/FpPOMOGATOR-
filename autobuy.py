@@ -1,47 +1,40 @@
 """LZT Market: поиск, покупка Fortnite-аккаунтов и лот на FunPay."""
 import asyncio
-import base64
-import io
 import json
 import logging
 import os
-import re
-import tempfile
 import time
 from datetime import date
-
-from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 import requests
-from PIL import Image
 from aiogram import F
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-import checker
-import features
 import store
 
 log = logging.getLogger("autobuy")
 BASES = ("https://api.lzt.market", "https://prod-api.lzt.market")
-OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
-DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
-            "skins": 1, "markup": 40, "node": "248", "spend": 1000, "buys": 2,
-            "seller": 1, "dry": 1, "extra": {}, "link": ""}
+OWNER = int(os.environ["OWNER_ID"])
+ALL_ORIGINS = ["personal", "resale", "stealer", "phishing", "brute", "other"]
+DEFAULTS = {
+    "pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
+    "skins": 1, "markup": 40, "node": "", "spend": 1000, "buys": 2,
+    "seller": 1, "dry": 1, "extra": {}, "link": "",
+    "origins": ALL_ORIGINS[:],
+}
 
 _buy_lock = asyncio.Lock()
-_publish_lock = asyncio.Lock()
 _create_lot = None
 _send = None
-_shown = set()  # что авто-режим уже показал в dry-run
+_shown = set()
 
 
 class LZTError(Exception):
     pass
 
 
-# ---------- хранилище ----------
 def load(key, default):
     data = store.settings() if callable(store.settings) else store.settings
     value = data.get(key)
@@ -55,7 +48,10 @@ def save(key, value):
 
 
 def filters():
-    return {**DEFAULTS, **load("lzt_filters", {})}
+    f = {**DEFAULTS, **load("lzt_filters", {})}
+    if not f.get("origins"):
+        f["origins"] = ALL_ORIGINS[:]
+    return f
 
 
 def today():
@@ -65,7 +61,6 @@ def today():
     return s
 
 
-# ---------- API ----------
 def api(method, path, retry=True, **kw):
     headers = {"Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}",
                "Accept": "application/json"}
@@ -89,7 +84,6 @@ def api(method, path, retry=True, **kw):
             busy = "retry_request" in str(errors)
             if not (busy or r.status_code in (404, 429) or r.status_code >= 500):
                 break
-            # retry_request означает, что операция не выполнена и её надо повторить
             if not retry and busy:
                 for _ in range(10):
                     time.sleep(3)
@@ -117,92 +111,28 @@ def cosmetic_id(name, kind):
             raise LZTError(f"Не нашёл предмет: {name} (нужно английское название)")
         cache[key] = r.json()["data"]["id"].lower()
         save("cosmetic_ids", cache)
-    return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
+    return cache[key].removeprefix("eid_")
 
 
-def safe(item):
-    """Только личные, в том числе перепроданные личные."""
-    origin = item.get("item_origin")
-    return origin == "personal" or (origin == "resale" and item.get("resale_item_origin") == "personal")
+def safe(item, origins):
+    origin = (item.get("item_origin") or "").lower()
+    if origin == "resale":
+        sub = (item.get("resale_item_origin") or "").lower()
+        return sub in origins
+    return origin in origins
 
 
-def link_params(link):
-    """Фильтры из ссылки сайта: названия параметров совпадают с API."""
+def link_params(link, origins):
     skip = ("origin[]", "currency", "page")
     params = [p for p in parse_qsl(urlsplit(link.strip()).query) if p[0] not in skip]
     if not params:
         raise LZTError("В ссылке нет фильтров. Настройте их на lzt.market и скопируйте адрес целиком.")
-    return params + [("currency", "rub"), ("origin[]", "personal"), ("origin[]", "resale")]
-
-
-def build_params(f):
-    """Фильтры из ссылки, поверх них то, что заполнено в полях ниже."""
-    params = link_params(f["link"]) if f["link"] else [
-        ("currency", "rub"), ("order_by", "price_to_up"),
-        ("origin[]", "personal"), ("origin[]", "resale")]
-    mine = {"pmax": f["max"], "smin": f["skins"], "daybreak": f["days"],
-            "change_email": f["email"] if f["email"] != "any" else ""}
-    mine = {k: v for k, v in mine.items() if v}
-    params = [p for p in params if p[0] not in mine] + list(mine.items())
-    for key, kind, param in (("pickaxes", "pickaxe", "pickaxe[]"), ("dances", "emote", "dance[]")):
-        for name in f[key]:
-            pair = (param, cosmetic_id(name, kind))
-            if pair not in params:
-                params.append(pair)
-    return params
-
-
-def collages(item_id):
-    """Ваши коллажи из checker.py, сжатые в JPEG."""
-    with tempfile.TemporaryDirectory() as tmp:
-        result = []
-        for path in checker.run(f"https://lzt.market/{item_id}/", tmp):
-            picture = Image.open(Path(path)).convert("RGB")
-            picture.thumbnail((2000, 4000))
-            buf = io.BytesIO()
-            picture.save(buf, "JPEG", quality=85)
-            result.append(buf.getvalue())
-        return result
-
-
-def images(item_id):
-    """Коллажи, а если не вышло, готовые картинки LZT."""
-    try:
-        return collages(item_id)
-    except Exception:
-        log.warning("коллажи не получились для %s", item_id, exc_info=True)
-    result = []
-    for kind in ("skins", "pickaxes", "dances", "gliders"):
-        try:
-            data = api("GET", f"/{item_id}/image", params={"type": kind})
-            result.append(base64.b64decode(data["base64"].split(",")[-1]))
-        except Exception:
-            log.warning("нет картинки %s для %s", kind, item_id, exc_info=True)
-        time.sleep(1)
-    return result
-
-
-def upload_images(pictures):
-    """Загружает картинки на FunPay и возвращает их номера для лота."""
-    acc, ids = features.account(), []
-    for n, picture in enumerate(pictures):
-        kind, ext = ("png", "png") if picture.startswith(b"\x89PNG") else ("jpeg", "jpg")
-        try:
-            r = acc.http.post(
-                "https://funpay.com/file/addOfferImage", timeout=60,
-                headers={"x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf},
-                files={"file": (f"{n}.{ext}", picture, f"image/{kind}")},
-                data={"file_id": "0"})
-            ids.append(str(r.json()["fileId"]))
-        except Exception:
-            log.warning("FunPay не принял картинку %s", n, exc_info=True)
-    return ids
+    return params + [("currency", "rub")] + [("origin[]", o) for o in origins]
 
 
 def diagnose(f):
-    """Добавляет фильтры по одному и показывает, на каком пропадают аккаунты."""
     if f["link"]:
-        params = build_params(f)
+        params = link_params(f["link"], f["origins"])
         found = api("GET", "/epicgames",
                     params=[p for p in params if p[0] != "origin[]"]).get("items", [])
         counts = {}
@@ -212,9 +142,9 @@ def diagnose(f):
                 origin = f"resale из {i.get('resale_item_origin') or 'неизвестно'}"
             counts[origin] = counts.get(origin, 0) + 1
         rows = [f"{k}: {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])]
-        return (f"По ссылке найдено {len(found)}, личных среди них нет.\n" + "\n".join(rows)
+        return (f"По ссылке найдено {len(found)}, разрешённых среди них нет.\n" + "\n".join(rows)
                 if found else "По ссылке ничего нет даже без фильтра происхождения.")
-    steps = [("личные", [("currency", "rub"), ("origin[]", "personal")]),
+    steps = [("происхождение", [("currency", "rub")] + [("origin[]", o) for o in f["origins"]]),
              ("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
     if f["days"]:
         steps.append(("отлёга", [("daybreak", f["days"])]))
@@ -232,19 +162,25 @@ def diagnose(f):
         lines.append(f"{label}: {count}")
         if not count:
             break
-        time.sleep(3)  # лимит поиска LZT
+        time.sleep(3)
     return "Сколько аккаунтов остаётся:\n" + "\n".join(lines)
 
 
 def search(f):
-    params, result = build_params(f), []
-    for page in range(1, 4):
-        data = api("GET", "/epicgames", params=params + [("page", page)])
-        result += [i for i in data.get("items", []) if safe(i)]
-        if len(result) >= 40 or not data.get("hasNextPage"):
-            break
-        time.sleep(3)  # лимит поиска LZT
-    return result
+    origins = f["origins"]
+    if f["link"]:
+        found = api("GET", "/epicgames", params=link_params(f["link"], origins)).get("items", [])
+        return [i for i in found if safe(i, origins)]
+    params = [("currency", "rub"), ("order_by", "price_to_up")]
+    params += [("origin[]", o) for o in origins]
+    params += [("pmax", f["max"]), ("smin", f["skins"])]
+    if f["days"]:
+        params.append(("daybreak", f["days"]))
+    if f["email"] != "any":
+        params.append(("change_email", f["email"]))
+    params += [("pickaxe[]", cosmetic_id(n, "pickaxe")) for n in f["pickaxes"]]
+    params += [("dance[]", cosmetic_id(n, "emote")) for n in f["dances"]]
+    return [i for i in api("GET", "/epicgames", params=params).get("items", []) if safe(i, origins)]
 
 
 def price_of(item):
@@ -255,8 +191,8 @@ def check_limits(item, f):
     s = today()
     seller = str((item.get("seller") or {}).get("user_id"))
     price = price_of(item)
-    if not safe(item):
-        return "происхождение не личное"
+    if not safe(item, f["origins"]):
+        return "происхождение не разрешено"
     if price > f["max"]:
         return "цена выше max"
     if s["spent"] + price > f["spend"]:
@@ -276,7 +212,6 @@ def secret_text(data):
     return str(data or "—")
 
 
-# ---------- покупка ----------
 async def buy(item_id):
     async with _buy_lock:
         f = filters()
@@ -287,11 +222,7 @@ async def buy(item_id):
         price = price_of(item)
         sell = round(price * (1 + f["markup"] / 100))
         if f["dry"]:
-            count = len(await asyncio.to_thread(images, item_id))
-            return await _send(f"DRY-RUN: купил бы {item_id} за {price:.0f} ₽, выставил бы за {sell} ₽. "
-                               f"Картинок получено: {count}")
-
-        # Сначала резервируем лимит: при обрыве связи деньги могли списаться.
+            return await _send(f"DRY-RUN: купил бы {item_id} за {price:.0f} ₽, выставил бы за {sell} ₽")
         s = today()
         seller = str((item.get("seller") or {}).get("user_id"))
         s["spent"] += price
@@ -304,189 +235,47 @@ async def buy(item_id):
                                           retry=False, json={"price": item["price"]})
         except Exception as e:
             return await _send(f"Покупка {item_id} не подтверждена: {e}\n"
-                         "Проверьте заказы на LZT вручную, повторно не покупаю.")
-
+                               "Проверьте заказы на LZT вручную, повторно не покупаю.")
         bought = res.get("item", {})
-        # формат: логинEpic:пароль:почта:парольПочты
-        secret = (f"{secret_text(bought.get('loginData'))}:"
-                  f"{secret_text(bought.get('emailLoginData'))}")
-        record = {
-            "id": item_id, "buy": price, "sell": sell, "date": str(date.today()),
-            "skins": bought.get("epicgames_fortnite_skin_count")
-            or item.get("epicgames_fortnite_skin_count", "?"),
-            "items": ", ".join(f["pickaxes"] + f["dances"]),
-            "secret": secret, "listed": False, "sold": False,
-        }
-        save("lzt_deals", load("lzt_deals", [])[-99:] + [record])
+        secret = (f"Аккаунт: {secret_text(bought.get('loginData'))}\n"
+                  f"Почта: {secret_text(bought.get('emailLoginData'))}")
+        deals = load("lzt_deals", [])[-29:]
+        deals.append({"id": item_id, "buy": price, "sell": sell, "date": str(date.today())})
+        save("lzt_deals", deals)
         await _send(f"Куплен {item_id} за {price:.0f} ₽\n{secret}")
-        await publish(item_id)
-
-
-def update_deal(item_id, **changes):
-    deals = load("lzt_deals", [])
-    for d in deals:
-        if str(d["id"]) == str(item_id):
-            d.update(changes)
-    save("lzt_deals", deals)
-
-
-def lot_data(d, f):
-    skins, items = d.get("skins", "?"), d.get("items", "")
-    ru = [f"Аккаунт Fortnite, скинов: {skins}."]
-    en = [f"Fortnite account, {skins} skins."]
-    if items:
-        ru.append(f"Есть: {items}.")
-        en.append(f"Includes: {items}.")
-    ru.append("Данные для входа выдаются сразу после оплаты. Смените пароль после получения.")
-    ru.append("Формат: логин:пароль:почта:пароль почты. Нужен код с почты: напишите в чат !код")
-    en.append("Format: login:password:email:email password. Need an email code? Send !код in chat.")
-    en.append("Login details are delivered right after payment. Change the password afterwards.")
-    return {
-        "раздел": str(f["node"]),
-        "название": f"Fortnite | скинов: {skins} | {items}".strip(" |")[:80] + f" [L{d['id']}]",
-        "название_en": f"Fortnite | {skins} skins | {items}".strip(" |")[:80] + f" [L{d['id']}]",
-        "описание": "\n".join(ru), "описание_en": "\n".join(en),
-        "цена": str(d["sell"]), "количество": "1",
-        # FunPay считает каждую строку отдельным товаром, поэтому всё в одну
-        "товары": " | ".join(d["secret"].splitlines()),
-        **f["extra"],
-    }
-
-
-async def publish(item_id):
-    """Создаёт лот по сохранённой сделке. Можно повторять, пока не выйдет."""
-    async with _publish_lock:
-        f = filters()
-        d = next((x for x in load("lzt_deals", []) if str(x["id"]) == str(item_id)), None)
-        if not d or not d.get("secret"):
-            return await _send(f"Нет сохранённых данных по сделке {item_id}")
-        if d.get("listed"):
-            return await _send(f"Лот по {item_id} уже выставлен")
-        retry = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="Выставить ещё раз", callback_data=f"lztr:{item_id}")]])
         if not f["node"]:
-            return await _send("Не задан раздел FunPay", reply_markup=retry)
+            return await _send(f"Раздел FunPay не задан (/node). Выставьте вручную за {sell} ₽")
+        skins = bought.get("epicgames_fortnite_skin_count") or item.get("epicgames_fortnite_skin_count", "?")
+        items = "" if f["link"] else ", ".join(f["pickaxes"] + f["dances"])
+        lot = {
+            "раздел": str(f["node"]),
+            "название": f"Fortnite | скинов: {skins} {items}".strip()[:100],
+            "описание": f"Аккаунт Fortnite. Скинов: {skins}. {items}".strip(),
+            "цена": str(sell),
+            "количество": "1",
+            "товары": " | ".join(secret.splitlines()),
+            **f["extra"],
+        }
         try:
-            lot = lot_data(d, f)
-            pictures = await asyncio.to_thread(images, item_id)
-            try:
-                ids = await asyncio.to_thread(upload_images, pictures)
-            except Exception:
-                log.exception("images")
-                ids = []
-            if ids:
-                lot["fields[images]"] = ",".join(ids)
             await asyncio.to_thread(_create_lot, lot)
+            await _send(f"Лот на FunPay отправлен: {sell} ₽. Проверьте его.")
         except Exception as e:
             log.exception("create_lot")
-            return await _send(f"Не смог выставить лот: {e}"[:4000], reply_markup=retry)
-        update_deal(item_id, listed=True)
-        await _send(f"Лот отправлен: {d['sell']} ₽, картинок {len(ids)} из {len(pictures)}. Проверьте его.")
-
-
-def check_sales():
-    """Сверяет заказы FunPay со сделками по метке [L123] в названии. Возвращает новости."""
-    deals, news, acc = load("lzt_deals", []), [], features.account()
-    by_tag = {f"[L{d['id']}]": d for d in deals}
-    for row in acc.page("/orders/trade").select("a.tc-item"):
-        desc = getattr(row.select_one(".order-desc"), "text", "")
-        d = next((v for tag, v in by_tag.items() if tag in desc), None)
-        if not d:
-            continue
-        classes = row.get("class", [])
-        status = "refunded" if "warning" in classes else "paid" if "info" in classes else "closed"
-        if d.get("status") == status:
-            continue
-        buyer = row.select_one(".media-user-name").text.strip()
-        try:
-            d["chat"] = str(acc.get_chat_by_name(buyer).id)
-        except KeyError:
-            log.warning("не нашёл чат покупателя %s", buyer)
-            continue  # попробуем в следующий раз
-        d.update(status=status, listed=True, sold=status == "closed", paid_at=d.get("paid_at") or time.time())
-        gain = d["sell"] - d["buy"]
-        news.append({"paid": f"Продан аккаунт {d['id']}, покупатель {buyer}. Ждём подтверждения.",
-                     "closed": f"Сделка {d['id']} закрыта, прибыль {gain:.0f} ₽",
-                     "refunded": f"Возврат по аккаунту {d['id']}"}[status])
-    if news:
-        save("lzt_deals", deals)
-    return news
-
-
-def email_code(item_id):
-    data = api("GET", f"/{item_id}/email-code").get("codeData") or {}
-    fresh = time.time() - float(data.get("date") or 0) < 900
-    return data.get("code") if fresh else None
-
-
-async def buyer_code(chat_id, text, reply):
-    """Команда !код от покупателя. True, если сообщение обработано."""
-    if text.strip().lower() not in ("!код", "!code"):
-        return False
-    try:
-        for line in await asyncio.to_thread(check_sales):  # чтобы не выдать код после возврата
-            await _send(line)
-        mine = [d for d in load("lzt_deals", [])
-                if d.get("chat") == str(chat_id) and d.get("status") in ("paid", "closed")]
-        if not mine:
-            await _send(f"Просят код в чате {chat_id}, но оплаченной сделки там не нашёл")
-            return False
-        d = mine[-1]
-        if d.get("codes", 0) >= 5:
-            await _send(f"Покупатель по {d['id']} исчерпал 5 кодов")
-            await reply(chat_id, "Лимит кодов исчерпан, продавец ответит здесь.")
-            return True
-        code = await asyncio.to_thread(email_code, d["id"])
-        if not code:
-            await reply(chat_id, "Свежего кода нет. Запросите его в Epic Games и через минуту напишите !код")
-            return True
-        update_deal(d["id"], codes=d.get("codes", 0) + 1)
-        await reply(chat_id, f"Ваш код: {code}")
-    except Exception as e:
-        log.exception("code")
-        await _send(f"Не смог выдать код в чате {chat_id}: {e}"[:4000])
-    return True
-
-
-async def sales_loop():
-    reminded = None
-    while True:
-        try:
-            for line in await asyncio.to_thread(check_sales):
-                await _send(line)
-            # вывод не автоматизируем: только напоминание со ссылкой
-            balance = json.loads(store.settings().get("dash_cache", "{}")).get("balance")
-            limit = load("lzt_withdraw", 1000)
-            if balance and limit and float(balance) >= limit and reminded != date.today():
-                reminded = date.today()
-                await _send(f"Баланс {balance} ₽, можно вывести: https://funpay.com/account/balance")
-        except Exception:
-            log.exception("sales")
-        await asyncio.sleep(120)
-
-
-async def withdraw(m: Message, command: CommandObject):
-    arg = (command.args or "").strip()
-    if arg.isdigit():
-        save("lzt_withdraw", int(arg))
-    await m.answer(f"Напомню о выводе от {load('lzt_withdraw', 1000)} ₽ (/withdraw сумма, 0 выключает)")
-
-
-def profit():
-    sold = [d for d in load("lzt_deals", []) if d.get("sold")]
-    return sum(d["sell"] - d["buy"] for d in sold), len(sold)
+            await _send(f"Не смог выставить лот: {e}"[:4000])
 
 
 def card(item):
+    origin = item.get("item_origin", "?")
+    if origin == "resale":
+        origin = f"resale/{item.get('resale_item_origin') or '?'}"
     text = (f"{item.get('title', '')[:100]}\n{price_of(item):.0f} ₽ · "
-            f"скинов: {item.get('epicgames_fortnite_skin_count', '?')}\n"
+            f"скинов: {item.get('epicgames_fortnite_skin_count', '?')} · {origin}\n"
             f"https://lzt.market/{item['item_id']}/")
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text="Купить", callback_data=f"lzt:{item['item_id']}")]])
     return text, kb
 
 
-# ---------- команды ----------
 async def set_filter(m: Message, command: CommandObject):
     cmd, arg = command.command, (command.args or "").strip()
     f = filters()
@@ -498,6 +287,19 @@ async def set_filter(m: Message, command: CommandObject):
             f[key] = [] if arg == "-" else [x.strip() for x in arg.split(",") if x.strip()]
         elif cmd == "email" and arg in ("yes", "no", "any"):
             f["email"] = arg
+        elif cmd == "origins":
+            if not arg or arg == "all":
+                f["origins"] = ALL_ORIGINS[:]
+            elif arg == "default":
+                f["origins"] = ["personal", "resale"]
+            elif arg == "none":
+                f["origins"] = []
+            else:
+                picked = [x.strip().lower() for x in arg.split(",") if x.strip()]
+                bad = [x for x in picked if x not in ALL_ORIGINS]
+                if bad:
+                    return await m.answer(f"Неизвестные origin: {bad}\nДоступно: {ALL_ORIGINS}")
+                f["origins"] = picked
         elif cmd in ("days", "max", "skins", "markup", "dry") and arg:
             f[cmd] = max(0, int(arg))
         elif cmd == "node" and arg:
@@ -507,7 +309,8 @@ async def set_filter(m: Message, command: CommandObject):
         elif cmd != "params":
             return await m.answer(
                 "Примеры: /f Leviathan Axe · /dance Floss · /email yes · /days 30 · "
-                "/max 500 · /limits 1000 2 1 · /dry 1 · «-» очищает список")
+                "/max 500 · /limits 1000 2 1 · /dry 1 · /origins stealer,phishing,brute · "
+                "/origins default · /origins all · /origins none · «-» очищает список")
     except ValueError:
         return await m.answer("Нужны числа. Например: /limits 1000 2 1")
     save("lzt_filters", f)
@@ -528,7 +331,7 @@ async def find(m: Message):
 
 async def on_buy(c: CallbackQuery):
     global _send
-    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
+    _send = lambda t: c.bot.send_message(OWNER, t[:4000])
     await c.answer("Проверяю…")
     try:
         await buy(int(c.data[4:]))
@@ -538,61 +341,8 @@ async def on_buy(c: CallbackQuery):
 
 async def deals(m: Message):
     rows = [f"{d['date']} #{d['id']}: {d['buy']:.0f} → {d['sell']} ₽"
-            + (" · продан" if d.get("sold") else " · в продаже" if d.get("listed") else " · не выставлен")
-            for d in load("lzt_deals", [])[-30:]]
-    total, count = profit()
-    await m.answer("\n".join(rows + [f"Прибыль: {total:.0f} ₽ с {count} продаж"]) if rows else "Покупок пока нет")
-
-
-def menu_keyboard():
-    on, dry = load("lzt_auto", False), filters()["dry"]
-    button = lambda t, d: InlineKeyboardButton(text=t, callback_data="lztm:" + d)
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [button("Найти аккаунты", "find"), button("Сделки", "deals")],
-        [button(f"Авто: {'вкл' if on else 'выкл'}", "auto"),
-         button(f"Тест: {'вкл' if dry else 'выкл'}", "dry")]])
-
-
-async def menu(m: Message):
-    await m.answer("Автобай", reply_markup=menu_keyboard())
-
-
-HELP = """/menu: кнопки автобая
-/find: поиск, /deals: сделки и прибыль, /auto on|off
-/withdraw сумма: напоминание о выводе
-/collage ссылка: картинки аккаунта без покупки
-/fields 248 и /lotfield: поля раздела
-Ручной лот: раздел:, название:, цена:, описание:, товары:
-/save, /templates, /del: шаблоны. /stats, /ai, /funpay"""
-
-
-async def help_text(m: Message):
-    await m.answer(HELP, reply_markup=menu_keyboard())
-
-
-async def on_menu(c: CallbackQuery):
-    global _send
-    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
-    action = c.data.split(":")[1]
-    await c.answer()
-    if action == "find":
-        return await find(c.message)
-    if action == "deals":
-        return await deals(c.message)
-    if action == "auto":
-        save("lzt_auto", not load("lzt_auto", False))
-    else:
-        f = filters()
-        f["dry"] = 0 if f["dry"] else 1
-        save("lzt_filters", f)
-    await c.message.edit_reply_markup(reply_markup=menu_keyboard())
-
-
-async def on_retry(c: CallbackQuery):
-    global _send
-    _send = lambda t, **kw: c.bot.send_message(OWNER, t[:4000], **kw)
-    await c.answer("Выставляю…")
-    await publish(c.data.split(":")[1])
+            for d in load("lzt_deals", [])]
+    await m.answer("\n".join(rows) or "Покупок пока нет")
 
 
 async def auto(m: Message, command: CommandObject):
@@ -602,25 +352,10 @@ async def auto(m: Message, command: CommandObject):
     s = today()
     await m.answer(f"Авто: {'вкл' if load('lzt_auto', False) else 'выкл'} (/auto on|off)\n"
                    f"Сегодня: {s['spent']:.0f} ₽, покупок {s['buys']}, "
-                   f"dry={filters()['dry']}")
-
-
-async def collage(m: Message, command: CommandObject):
-    """/collage ссылка на аккаунт: прислать картинки без покупки."""
-    found = re.search(r"lzt\.market/(\d+)", command.args or "")
-    if not found:
-        return await m.answer("Пример: /collage https://lzt.market/123456/")
-    await m.answer("Делаю картинки, первый раз это долго…")
-    try:
-        pictures = await asyncio.to_thread(collages, int(found[1]))
-    except Exception as e:
-        return await m.answer(f"Не получилось: {e}"[:4000])
-    for n, picture in enumerate(pictures):
-        await m.answer_document(BufferedInputFile(picture, f"inventory{n + 1}.jpg"))
+                   f"dry={filters()['dry']}\nOrigins: {filters()['origins']}")
 
 
 async def lot_field(m: Message, command: CommandObject):
-    """/lotfield fields[type] значение — обязательное поле раздела (см. /fields НОМЕР)."""
     key, _, value = (command.args or "").partition(" ")
     f = filters()
     if key.startswith("fields["):
@@ -637,31 +372,18 @@ def setup(dp, create_lot):
     _create_lot = create_lot
     mine = F.from_user.id == OWNER
     dp.message.register(set_filter, Command(
-        "f", "dance", "email", "days", "max", "skins", "markup",
+        "f", "dance", "email", "origins", "days", "max", "skins", "markup",
         "node", "dry", "limits", "reset", "params"), mine)
     dp.message.register(find, Command("find"), mine)
     dp.message.register(deals, Command("deals"), mine)
     dp.message.register(auto, Command("auto"), mine)
-    dp.message.register(help_text, Command("start", "help"), mine)
-    dp.message.register(menu, Command("menu"), mine)
-    dp.callback_query.register(on_menu, F.data.startswith("lztm:"), mine)
-    dp.callback_query.register(on_retry, F.data.startswith("lztr:"), mine)
-    dp.message.register(withdraw, Command("withdraw"), mine)
-    dp.message.register(collage, Command("collage"), mine)
     dp.message.register(lot_field, Command("lotfield"), mine)
     dp.callback_query.register(on_buy, F.data.startswith("lzt:"), mine)
 
 
-async def auto_loop(send_plain, create_lot):
+async def auto_loop(send, create_lot):
     global _send, _create_lot
-    async def send(t, **kw):
-        # send_plain из главного файла принимает только текст, клавиатуру добавляем сами
-        message = await send_plain(t)
-        if kw.get("reply_markup"):
-            await message.edit_reply_markup(reply_markup=kw["reply_markup"])
-
     _send, _create_lot = send, create_lot
-    sales = asyncio.create_task(sales_loop())  # ссылка держит задачу живой
     while True:
         try:
             if load("lzt_auto", False):
@@ -671,7 +393,7 @@ async def auto_loop(send_plain, create_lot):
                     if not seen and check_limits(item, f) is None:
                         _shown.add(item["item_id"])
                         await buy(item["item_id"])
-                        break  # не больше одной покупки за цикл
+                        break
         except Exception as e:
             log.exception("auto")
             try:
