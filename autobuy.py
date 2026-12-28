@@ -546,12 +546,29 @@ def letter_code(letters):
 
 
 def lzt_get(base, path, params=None):
-    r = requests.get(base + path, params=params, timeout=100, headers={
-        "Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}", "Accept": "application/json"})
-    data = r.json()
+    for _ in range(10):
+        r = requests.get(base + path, params=params, timeout=100, headers={
+            "Authorization": f"Bearer {os.environ['LZT_TOKEN'].strip()}", "Accept": "application/json"})
+        data = r.json()
+        if "retry_request" not in str(data.get("errors")):
+            break
+        time.sleep(3)  # LZT просит повторить тот же запрос
     if not r.ok or data.get("errors"):
         raise RuntimeError(f"{r.status_code}: {data.get('errors')}")
     return data
+
+
+_code_report = {}  # что ответил LZT в последний раз (без паролей и текста писем)
+
+
+def letters_info(letters):
+    """Описание писем для отладки: только названия полей и возраст."""
+    rows = []
+    for x in letters[:3]:
+        age = (time.time() - float(x.get("date") or 0)) / 60
+        epic = "epicgames" in json.dumps(x, ensure_ascii=False).lower()
+        rows.append(f"поля {sorted(x)}, возраст {age:.0f} мин, Epic: {'да' if epic else 'нет'}")
+    return f"писем {len(letters)}; " + "; ".join(rows)
 
 
 def email_code(item_id):
@@ -562,11 +579,16 @@ def email_code(item_id):
     def from_item(base):
         data = lzt_get(base, f"/{item_id}/email-code").get("codeData") or {}
         fresh = time.time() - float(data.get("date") or 0) < 900
+        _code_report["email-code"] = f"поля {sorted(data)}, свежий: {'да' if fresh else 'нет'}"
         return data.get("code") if fresh else None
 
     def from_letters(base):
         res = lzt_get(base, "/letters2", {"email": parts[1], "password": parts[2], "limit": 10})
-        return letter_code(res.get("letters") or [])
+        letters = res.get("letters") or []
+        if isinstance(letters, dict):  # письма могут прийти словарём
+            letters = list(letters.values())
+        _code_report["letters2"] = f"ключи ответа {sorted(res)}; {letters_info(letters)}"
+        return letter_code(letters)
 
     sources = [from_item]
     if len(parts) == 3 and "@" in parts[1]:
@@ -600,7 +622,8 @@ _code_busy = set()  # чаты, где код уже ищется
 
 async def wait_code(item_id):
     """Ищет код до 15 минут: письмо приходит не сразу, а LZT иногда тормозит."""
-    started, error = time.time(), None
+    started, error, reported = time.time(), None, False
+    _code_report.clear()
     while True:
         try:
             code = await asyncio.to_thread(email_code, item_id)
@@ -610,6 +633,12 @@ async def wait_code(item_id):
         except Exception as e:
             log.warning("код %s: %s", item_id, e)
             error = e
+        if not reported:  # один раз сообщаем владельцу, почему код не нашёлся сразу
+            reported = True
+            try:  # отчёт не должен прерывать поиск кода
+                await _send(f"Код по {item_id} пока не найден. Ошибка: {error}. Ответ LZT: {_code_report}"[:4000])
+            except Exception:
+                log.exception("code report")
         if time.time() - started > 900:
             return None, error
         await asyncio.sleep(10)
