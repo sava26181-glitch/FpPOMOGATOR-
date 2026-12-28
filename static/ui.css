@@ -1,0 +1,28 @@
+@font-face{font-family:Fira;src:url(/static/fira-400.woff) format("woff");font-weight:400;font-display:swap}
+@font-face{font-family:Fira;src:url(/static/fira-600.woff) format("woff");font-weight:600;font-display:swap}
+@font-face{font-family:Fira;src:url(/static/fira-800.woff) format("woff");font-weight:800;font-display:swap}
+:root{--night:#040817;--deep:#0a1230;--raise:#121d47;--line:#22316b;--blue:#2450ff;--sky:#8fb0ff;--soft:#a9b8e6;--white:#f4f7ff;--pink:#ff6b9d;color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--night);color:var(--white);font:400 16px/1.4 Fira,system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-tap-highlight-color:transparent}
+h1,h2,p{margin:0}
+h1{font-size:30px;line-height:1.1;font-weight:800;letter-spacing:-.01em}
+h2{font-size:19px;line-height:1.2;font-weight:600}
+.note{color:var(--soft);font-size:14px}
+button,input,textarea,select{font:inherit;color:inherit}
+button{min-height:46px;border:0;border-radius:10px;padding:10px 16px;background:var(--raise);font-weight:600;cursor:pointer}
+button:active{background:var(--line)}
+button:disabled{opacity:.5}
+button.go{background:var(--blue);color:#fff;width:100%;min-height:52px}
+button.go:active{background:#1b3fd1}
+button.plain{background:none;color:var(--sky);padding-inline:0}
+:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+input,textarea,select{display:block;width:100%;min-height:48px;margin-top:6px;padding:11px 14px;background:var(--night);border:1px solid var(--line);border-radius:10px;font-size:16px}
+textarea{min-height:110px;resize:vertical;line-height:1.4}
+select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--sky) 50%),linear-gradient(-45deg,transparent 50%,var(--sky) 50%);background-size:7px 7px;background-position:right 22px center,right 15px center;background-repeat:no-repeat;padding-right:40px}
+option{color:#000}
+input::placeholder,textarea::placeholder{color:#7486c2}
+label.f{display:block;color:var(--soft);font-size:14px}
+label.f>*{color:var(--white)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
