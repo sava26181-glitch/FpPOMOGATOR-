@@ -107,6 +107,7 @@ def ask_ai(history, cfg):
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36"
 histories, asked, sent = {}, set(), set()
+code_tasks = set()  # фоновые поиски кода
 CALL = re.compile(r"!продавец|позов\w+ (продавца|оператора|человека)|(к|нужен) (продавцу|продавец|оператор|человек)|а не к тебе", re.I)
 HELLO = re.compile(r"^\s*(здравствуйте|здравствуй|привет|добрый (день|вечер))[!,.\s]*", re.I)
 
@@ -128,7 +129,11 @@ async def on_message(client, m):
         await client.chats.send_message(chat_id, text)
 
     import autobuy
-    if await autobuy.buyer_code(m.chat_id, m.text, send):
+    if m.text.strip().lower() in ("!код", "!code", "код", "code"):
+        # в фоне: поиск кода идёт до 15 минут и не должен останавливать другие чаты
+        task = asyncio.create_task(autobuy.buyer_code(m.chat_id, m.text, send))
+        code_tasks.add(task)
+        task.add_done_callback(code_tasks.discard)
         return
 
     if f" {m.chat_id}," in cfg["blacklist"]:  # вы отключили бота в этом чате

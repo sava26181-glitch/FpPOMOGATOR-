@@ -583,7 +583,11 @@ def email_code(item_id):
                     return code
             except Exception as e:
                 # без текста запроса: в нём пароль почты
-                error = RuntimeError(f"LZT не ответил: {type(e).__name__}")
+                # RuntimeError из lzt_get: это код и текст ответа LZT, их показываем
+                reason = str(e)[:300] if type(e) is RuntimeError else type(e).__name__
+                if len(parts) == 3 and parts[2]:
+                    reason = reason.replace(parts[2], "***")
+                error = RuntimeError(f"LZT не ответил: {reason}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     if not answered and error:
@@ -622,9 +626,9 @@ async def buyer_code(chat_id, text, reply):
         try:
             for line in await asyncio.to_thread(check_sales):  # чтобы не выдать код после возврата
                 await _send(line)
-        except Exception:
+        except Exception as e:
             log.exception("check_sales")
-            raise RuntimeError("не удалось проверить статус заказа на FunPay")
+            raise RuntimeError(f"не удалось проверить статус заказа на FunPay ({type(e).__name__}: {e})")
         mine = [d for d in load("lzt_deals", [])
                 if d.get("chat") == str(chat_id) and d.get("status") in ("paid", "closed")]
         if not mine:
