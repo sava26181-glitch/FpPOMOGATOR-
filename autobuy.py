@@ -28,7 +28,7 @@ BASES = ("https://api.lzt.market", "https://prod-api.lzt.market")
 OWNER = int(os.environ["OWNER_ID"])  # ваш Telegram ID: только он может тратить деньги
 DEFAULTS = {"pickaxes": [], "dances": [], "email": "yes", "days": 30, "max": 500,
             "skins": 1, "markup": 40, "node": "248", "spend": 1000, "buys": 2,
-            "seller": 1, "dry": 1, "extra": {}, "link": "", "origin": []}
+            "seller": 1, "dry": 1, "extra": {}, "link": ""}
 
 _buy_lock = asyncio.Lock()
 _publish_lock = asyncio.Lock()
@@ -123,18 +123,9 @@ def cosmetic_id(name, kind):
     return cache[key].removeprefix("eid_")  # LZT ждёт эмоции без префикса
 
 
-def safe(item, f):
-    """Проверяет происхождение согласно настройкам origin.
-    Пустой список origin = пропускаем все."""
-    allowed = f.get("origin") or []
-    if not allowed:
-        return True
-    origin = item.get("item_origin")
-    if origin in allowed:
-        return True
-    if origin == "resale" and item.get("resale_item_origin") in allowed:
-        return True
-    return False
+def safe(item):
+    """Все происхождения допускаются."""
+    return True
 
 
 def link_params(link):
@@ -159,8 +150,6 @@ def build_params(f):
             pair = (param, cosmetic_id(name, kind))
             if pair not in params:
                 params.append(pair)
-    if f["origin"]:
-        params = [p for p in params if p[0] != "origin[]"] + [("origin[]", o) for o in f["origin"]]
     return params
 
 
@@ -233,11 +222,8 @@ def diagnose(f):
         if not found:
             return "По ссылке ничего нет."
         return f"По ссылке найдено {len(found)}.\n" + "\n".join(rows)
-    steps = []
-    if f["origin"]:
-        steps.append(("происхождение " + ",".join(f["origin"]),
-                      [("origin[]", o) for o in f["origin"]]))
-    steps += [("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
+    steps = [("цена", [("currency", "rub"), ("pmax", f["max"])]),
+             ("скины", [("smin", f["skins"])])]
     if f["days"]:
         steps.append(("отлёга", [("daybreak", f["days"])]))
     if f["email"] != "any":
@@ -262,7 +248,7 @@ def search(f):
     params, result = build_params(f), []
     for page in range(1, 4):
         data = api("GET", "/epicgames", params=params + [("page", page)])
-        result += [i for i in data.get("items", []) if safe(i, f)]
+        result += [i for i in data.get("items", []) if safe(i)]
         if len(result) >= 40 or not data.get("hasNextPage"):
             break
         time.sleep(3)  # лимит поиска LZT
@@ -277,7 +263,7 @@ def check_limits(item, f):
     s = today()
     seller = str((item.get("seller") or {}).get("user_id"))
     price = price_of(item)
-    if not safe(item, f):
+    if not safe(item):
         return "происхождение не подходит"
     if price > f["max"]:
         return "цена выше max"
@@ -543,38 +529,109 @@ def check_sales():
     return news
 
 
+def letter_code(letters):
+    """Свежий 6-значный код из писем Epic. Без даты письму не верим: код мог устареть."""
+    for letter in sorted(letters, key=lambda x: float(x.get("date") or 0), reverse=True):
+        if time.time() - float(letter.get("date") or 0) > 900:
+            continue
+        if "epicgames" not in json.dumps(letter, ensure_ascii=False).lower():
+            continue
+        for key in ("subject", "textPlain", "textHtml"):
+            text = re.sub(r"(?s)<(style|head)[^>]*>.*?</\1>|<[^>]+>", " ", str(letter.get(key) or ""))
+            found = re.search(r"(?<![\w#])\d{6}(?!\w)", text)
+            if found:
+                return found[0]
+    return None
+
+
 def email_code(item_id):
-    data = api("GET", f"/{item_id}/email-code").get("codeData") or {}
-    fresh = time.time() - float(data.get("date") or 0) < 900
-    return data.get("code") if fresh else None
+    try:
+        data = api("GET", f"/{item_id}/email-code").get("codeData") or {}
+        if data.get("code") and time.time() - float(data.get("date") or 0) < 900:
+            return data["code"]
+        error = None
+    except Exception as e:
+        error = e
+    # запасной путь: читаем письма ящика этого аккаунта
+    deal = next((d for d in load("lzt_deals", []) if str(d["id"]) == str(item_id)), {})
+    parts = deal.get("secret", "").rsplit(":", 2)
+    if len(parts) == 3 and "@" in parts[1]:
+        try:
+            res = api("GET", "/letters2", params={"email": parts[1], "password": parts[2], "limit": 10})
+        except Exception as e:
+            raise RuntimeError(str(e).replace(parts[2], "***").split("?")[0][:300]) from None
+        code = letter_code(res.get("letters") or [])
+        if code:
+            return code
+    if error:
+        raise error
+    return None
+
+
+_code_busy = set()  # чаты, где код уже ищется
+
+
+async def wait_code(item_id):
+    """Несколько попыток: письмо Epic приходит не сразу, а LZT иногда не отвечает."""
+    started, error = time.time(), None
+    for attempt in range(5):
+        try:
+            code = await asyncio.to_thread(email_code, item_id)
+            error = None
+            if code:
+                return code, None
+        except Exception as e:
+            log.warning("код %s: %s", item_id, e)
+            error = e
+        if attempt == 4 or time.time() - started > 240:
+            break
+        await asyncio.sleep(20)
+    return None, error
 
 
 async def buyer_code(chat_id, text, reply):
     """Команда !код от покупателя. True, если сообщение обработано."""
-    if text.strip().lower() not in ("!код", "!code"):
+    if text.strip().lower() not in ("!код", "!code", "код", "code"):
         return False
+    if chat_id in _code_busy:
+        return True
+    _code_busy.add(chat_id)
     try:
-        for line in await asyncio.to_thread(check_sales):  # чтобы не выдать код после возврата
-            await _send(line)
+        try:
+            for line in await asyncio.to_thread(check_sales):  # чтобы не выдать код после возврата
+                await _send(line)
+        except Exception:
+            log.exception("check_sales")
+            raise RuntimeError("не удалось проверить статус заказа на FunPay")
         mine = [d for d in load("lzt_deals", [])
                 if d.get("chat") == str(chat_id) and d.get("status") in ("paid", "closed")]
         if not mine:
             await _send(f"Просят код в чате {chat_id}, но оплаченной сделки там не нашёл")
-            return False
+            await reply(chat_id, "Не вижу оплаченного заказа в этом чате. Продавец проверит и ответит здесь.")
+            return True
         d = mine[-1]
         if d.get("codes", 0) >= 5:
             await _send(f"Покупатель по {d['id']} исчерпал 5 кодов")
             await reply(chat_id, "Лимит кодов исчерпан, продавец ответит здесь.")
             return True
-        code = await asyncio.to_thread(email_code, d["id"])
-        if not code:
-            await reply(chat_id, "Свежего кода нет. Запросите его в Epic Games и через минуту напишите !код")
-            return True
-        update_deal(d["id"], codes=d.get("codes", 0) + 1)
-        await reply(chat_id, f"Ваш код: {code}")
+        await reply(chat_id, "Ищу код в письмах, это может занять несколько минут.")
+        code, error = await wait_code(d["id"])
+        if code:
+            await reply(chat_id, f"Ваш код: {code}")
+            update_deal(d["id"], codes=d.get("codes", 0) + 1)
+        elif error:
+            raise error
+        else:
+            await reply(chat_id, "Свежего кода нет. Запросите его в Epic Games ещё раз и через минуту напишите !код")
     except Exception as e:
         log.exception("code")
         await _send(f"Не смог выдать код в чате {chat_id}: {e}"[:4000])
+        try:  # чтобы покупатель не ждал молча
+            await reply(chat_id, "Не получилось получить код. Напишите !код ещё раз через пару минут.")
+        except Exception:
+            log.exception("code reply")
+    finally:
+        _code_busy.discard(chat_id)
     return True
 
 
@@ -628,11 +685,6 @@ async def set_filter(m: Message, command: CommandObject):
             f[key] = [] if arg == "-" else [x.strip() for x in arg.split(",") if x.strip()]
         elif cmd == "email" and arg in ("yes", "no", "any"):
             f["email"] = arg
-        elif cmd == "origin" and arg:
-            if arg == "all":
-                f["origin"] = []
-            else:
-                f["origin"] = [x.strip() for x in arg.split(",") if x.strip()]
         elif cmd in ("days", "max", "skins", "markup", "dry") and arg:
             f[cmd] = max(0, int(arg))
         elif cmd == "node" and arg:
@@ -642,8 +694,7 @@ async def set_filter(m: Message, command: CommandObject):
         elif cmd != "params":
             return await m.answer(
                 "Примеры: /f Leviathan Axe · /dance Floss · /email yes · /days 30 · "
-                "/max 500 · /limits 1000 2 1 · /dry 1 · /origin personal,resale · "
-                "/origin all (все) · «-» очищает список")
+                "/max 500 · /limits 1000 2 1 · /dry 1 · «-» очищает список")
     except ValueError:
         return await m.answer("Нужны числа. Например: /limits 1000 2 1")
     save("lzt_filters", f)
@@ -656,8 +707,7 @@ async def find(m: Message):
     except Exception as e:
         return await m.answer(f"Ошибка поиска: {e}"[:4000])
     if not items:
-        text = await asyncio.to_thread(diagnose, filters())
-        return await m.answer(text[:4000])
+        return await m.answer((await asyncio.to_thread(diagnose, filters()))[:4000])
     for item in items[:5]:
         text, kb = card(item)
         await m.answer(text, reply_markup=kb)
@@ -696,7 +746,6 @@ async def menu(m: Message):
 
 HELP = """/menu: кнопки автобая
 /find: поиск, /deals: сделки и прибыль, /auto on|off
-/origin personal,resale или /origin all — какие происхождения брать
 /withdraw сумма: напоминание о выводе
 /collage ссылка: картинки аккаунта без покупки
 /fields 248 и /lotfield: поля раздела
@@ -774,8 +823,10 @@ def setup(dp, create_lot):
     global _create_lot
     _create_lot = create_lot
     mine = F.from_user.id == OWNER
+    import tg_account
+    tg_account.setup(dp, mine)
     dp.message.register(set_filter, Command(
-        "f", "dance", "email", "origin", "days", "max", "skins", "markup",
+        "f", "dance", "email", "days", "max", "skins", "markup",
         "node", "dry", "limits", "reset", "params"), mine)
     dp.message.register(find, Command("find"), mine)
     dp.message.register(deals, Command("deals"), mine)
