@@ -123,7 +123,19 @@ def link_params(link):
 def diagnose(f):
     """Добавляет фильтры по одному и показывает, на каком пропадают аккаунты."""
     if f["link"]:
-        return "По ссылке ничего нет. Откройте её в браузере и проверьте, есть ли там аккаунты."
+        params = link_params(f["link"])
+        checks = [("вся категория", [("currency", "rub")]),
+                  ("ссылка без «личный»", [p for p in params if p[0] != "origin[]"]),
+                  ("ссылка + «личный»", params)]
+        lines = []
+        for label, query in checks:
+            data = api("GET", "/epicgames", params=query)
+            count = data.get("totalItems", "нет поля")
+            lines.append(f"{label}: всего {count}, в ответе {len(data.get('items') or [])}")
+            if "items" not in data:
+                lines.append("поля ответа: " + ", ".join(data)[:200])
+            time.sleep(3)
+        return "Проверка поиска (" + load("lzt_base", BASES[0]) + "):\n" + "\n".join(lines)
     steps = [("личные", [("currency", "rub"), ("origin[]", "personal")]),
              ("цена", [("pmax", f["max"])]), ("скины", [("smin", f["skins"])])]
     if f["days"]:
