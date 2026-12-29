@@ -114,16 +114,16 @@ def load_offer(offer_id, acc=None):
 
 def save_offer(data):
     acc = connect()
-    data = {**data, "csrf_token": load_offer(data["offer_id"], acc).get("csrf_token", "")}
-    r = acc.http.post(BASE + "/lots/offerSave", data=data, timeout=40, headers={
-        "x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
-        "referer": f"{BASE}/lots/offerEdit?offer={data['offer_id']}"})
-    save_answer(r)
+    fresh = load_offer(data["offer_id"], acc)  # свежая сессия и токен формы
+    post_offer(acc, {**data, "csrf_token": fresh.get("csrf_token", "")},
+               f"{BASE}/lots/offerEdit?offer={data['offer_id']}")
 
 def form_fields(form):
     data, options = {}, {}
     for el in form.select("input[name], textarea[name], select[name]"):
         name = el["name"]
+        if el.has_attr("disabled"):  # браузер такие поля не отправляет
+            continue
         if el.name == "select":
             options[name] = [o["value"] for o in el.select("option") if o.get("value")]
             chosen = el.select_one("option[selected]")
@@ -180,6 +180,24 @@ def save_answer(r):
         raise requests.RequestException("ответ не JSON")
     return answer
 
+def post_offer(acc, data, referer):
+    """Отправляет форму лота на offerSave.
+
+    Сначала в теле идёт CSRF-токен из формы. Если FunPay просит обновить страницу, пробуем
+    токен сессии: такой отказ означает, что лот не сохранён, повтор безопасен.
+    """
+    tokens = list(dict.fromkeys(t for t in (data.get("csrf_token"), acc.csrf) if t))
+    for attempt, token in enumerate(tokens, 1):
+        r = acc.http.post(BASE + "/lots/offerSave", timeout=40,
+                          data={**data, "csrf_token": token, "location": "trade"},
+                          headers={"x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
+                                   "referer": referer})
+        try:
+            return save_answer(r)
+        except ValueError as exc:
+            if "обновите страницу" not in str(exc).lower() or attempt == len(tokens):
+                raise
+
 def create_lot(lot):
     node, acc = str(lot["раздел"]).strip(), connect()
     data, _ = load_form(node, acc)  # свежий csrf_token формы
@@ -192,10 +210,7 @@ def create_lot(lot):
     data.update({"offer_id": "0", "node_id": node, "active": "on"})
     problem = None
     try:  # создание не повторяем: иначе на FunPay появятся два одинаковых лота
-        r = acc.http.post(BASE + "/lots/offerSave", data=data, timeout=40, headers={
-            "x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
-            "referer": f"{BASE}/lots/offerEdit?node={node}"})
-        save_answer(r)
+        post_offer(acc, data, f"{BASE}/lots/offerEdit?node={node}")
     except requests.RequestException as exc:
         code = getattr(exc.response, "status_code", None)
         problem = f"HTTP {code}" if code else type(exc).__name__
