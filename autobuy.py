@@ -52,9 +52,6 @@ SKIP_SECONDS = 1800
 _background_tasks = set()
 _deals_lock = threading.RLock()
 
-ALLOWED_ORIGINS = ("personal", "autoreg", "self_registration")
-BLOCKED_ORIGINS = ("brute", "phishing", "stealer", "retrieve_via_support")
-
 # CSRF: маркеры ошибок, по которым повторяем запрос с новым токеном
 CSRF_ERROR_MARKERS = ("обновите страницу", "reload the page", "csrf", "golden_key")
 
@@ -174,11 +171,8 @@ def cosmetic_id(name, kind):
 
 
 def safe(item):
-    """Только аккаунты от владельца. У перепродажи проверяется исходное происхождение."""
-    origin = str(item.get("item_origin") or "")
-    if origin == "resale":
-        origin = str(item.get("resale_item_origin") or "")
-    return origin in ALLOWED_ORIGINS
+    """Все происхождения допускаются."""
+    return True
 
 
 def links(f):
@@ -219,8 +213,6 @@ def build_params(f, link=None):
             pair = (param, cosmetic_id(name, kind))
             if pair not in params:
                 params.append(pair)
-    params = [p for p in params if not (p[0].startswith("origin") and p[1] in BLOCKED_ORIGINS)]
-    params += [("not_origin[]", x) for x in BLOCKED_ORIGINS if ("not_origin[]", x) not in params]
     return params
 
 
@@ -352,7 +344,6 @@ def diagnose(f):
             report.append(f"Ссылка {number}: найдено {len(found)}.\n" + "\n".join(rows))
         return "\n\n".join(report)
     steps = [("цена", [("currency", "rub"), ("pmax", f["max"])]),
-             ("происхождение", [("not_origin[]", x) for x in BLOCKED_ORIGINS]),
              ("скины", [("smin", f["skins"])])]
     if f["days"]:
         steps.append(("отлёга", [("daybreak", f["days"])]))
