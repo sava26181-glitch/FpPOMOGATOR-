@@ -28,6 +28,8 @@ COMMAND = re.compile(r"(?i)^\s*!(?:юз|user)\s+(\S+)\s*$")
 EMOJI = {"мишка": "🧸", "bear": "🧸", "сердце": "💝", "сердечко": "💝", "heart": "💝"}
 MAX_COUNT = 10  # больше подарков на один заказ только вручную
 DAY_LIMIT = 150
+# сколько звёзд получает покупатель, если обменяет подарок: цена подарка -> звёзды
+CONVERT = {15: 13, 25: 21, 50: 43, 100: 85}
 FIELDS = ("order_id", "buyer_id", "chat_id", "username", "stars", "emoji", "count", "sent",
           "state", "updated_at")
 _lock = asyncio.Lock()
@@ -85,19 +87,33 @@ def spent_today():
                     (midnight.timestamp(),))[0][0]
 
 
+def gifts_for_stars(ordered, price):
+    """Сколько подарков за price звёзд в заказе на ordered звёзд. 0: непонятно, только вручную."""
+    for unit in (price, CONVERT.get(price)):
+        if unit and ordered and ordered % unit == 0:
+            return ordered // unit
+    return 0
+
+
 def read_order(page):
     """(звёзды, эмодзи, количество, юзернейм) из страницы заказа или None, если лот не подарочный."""
     mark = MARK.search(f"{page.description}\n{page.title}")
     if not mark:
         return None
-    count, username = 1, ""
+    count, username, ordered = 1, "", None
     for name, value in page.params.items():
-        if re.match(r"колич|quantity|amount", name):
+        if re.search(r"(?i)зв[её]зд|stars", name):  # категория «Звёзды»: тут число звёзд, не подарков
+            found = re.search(r"\d+", re.sub(r"(?<=\d)\s(?=\d)", "", value))
+            ordered = int(found[0]) if found else 0
+        elif re.match(r"колич|quantity|amount", name):
             found = re.search(r"\d+", value)
             count = int(found[0]) if found else 1
         elif re.search(r"telegram|телеграм|username|юзернейм|юз", name):
             match = USERNAME.match(value)
             username = match[1] if match else ""
+    if ordered is not None:
+        # если есть ещё и «количество» больше 1, не угадываем
+        count = gifts_for_stars(ordered, int(mark[1])) if count == 1 else 0
     emoji = (mark[2] or "").lower()
     return int(mark[1]), EMOJI.get(emoji, emoji), count, username
 
@@ -181,7 +197,8 @@ async def deliver(acc, row):
         return await problem(row, "need_user", "нет юзернейма",
                              "Напишите ваш юзернейм Telegram так: !юз @username")
     if not 1 <= row["count"] <= MAX_COUNT:
-        return await problem(row, "failed", f"в заказе {row['count']} подарков, отправьте вручную")
+        return await problem(row, "failed", f"в заказе {row['count']} подарков, отправьте вручную" if row["count"]
+                             else "не понял, сколько подарков в заказе, отправьте вручную")
     async with tg_account.lock:
         try:
             client = await tg_account.session_client()
