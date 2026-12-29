@@ -134,6 +134,7 @@ class Account:
         status = ("REFUNDED" if re.search(r"возврат|повернен|refund", marks)
                   else "CLOSED" if re.search(r"закрыт|закрит|closed", marks) else "PAID")
         title = description = ""
+        params = {}
         for item in soup.select(".param-item"):
             head = item.select_one("h5")
             if head is None:
@@ -143,6 +144,7 @@ class Account:
             for br in item.select("br"):
                 br.replace_with("\n")
             text = item.get_text(" ", strip=True)
+            params[name] = text
             if re.match(r"кратк|коротк|short", name):
                 title = text
             elif re.match(r"подробн|докладн|детальн|detailed", name):
@@ -150,5 +152,5 @@ class Account:
         chat = soup.select_one(".chat[data-id]")
         chat_id = str(chat["data-id"]) if chat and str(chat["data-id"]).isdigit() else ""
         header = soup.select_one(".chat-header .media-user-name")
-        return NS(id=order_id, title=title, description=description, chat_id=chat_id,
+        return NS(id=order_id, params=params, title=title, description=description, chat_id=chat_id,
                   buyer_id=_user_id(header), status=enums.OrderStatuses[status])

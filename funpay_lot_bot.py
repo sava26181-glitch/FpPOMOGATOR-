@@ -27,6 +27,7 @@ import funpay_helper
 from funpay_chat import Account
 import orders
 import withdraw
+import gifts
 from redact import setup_logging
 
 BASE = "https://funpay.com"
@@ -267,6 +268,7 @@ async def set_prompt(m: Message):
     await m.answer("Сохранено")
 
 autobuy.setup(dp, create_lot)
+gifts.setup(dp, F.from_user.id == OWNER)
 
 @dp.message(Command("save"))
 async def save(m: Message):
@@ -360,6 +362,7 @@ async def main():
     init()
     orders.init()
     withdraw.init()
+    gifts.init()
     bot = Bot(os.environ["BOT_TOKEN"])
     # до запуска панели: покупку можно начать сразу после открытия Mini App
     autobuy._create_lot, autobuy._load_form, autobuy._lot_exists = create_lot, load_form, lot_exists

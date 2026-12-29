@@ -200,6 +200,15 @@ def _errors(payload):
     return " ".join(map(str, errors)) if isinstance(errors, (list, tuple)) else str(errors)
 
 
+def _safe_reason(payload, mailbox):
+    """Текст ошибки LZT без адреса и пароля: он уходит владельцу в Telegram."""
+    text = _plain(_errors(payload))
+    for secret in (mailbox["password"], mailbox["email"]):
+        text = text.replace(secret, "[скрыто]")
+    text = re.sub(r"\S+@\S+", "[скрыто]", text)
+    return " ".join(text.split())[:200]
+
+
 def _retry_after(response):
     try:
         return min(60.0, max(1.0, float(response.headers["Retry-After"])))
@@ -280,7 +289,7 @@ def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=
             if "checking mail" in text or "проверк" in text:
                 failed("LZT не смог проверить почту (пароль неверный или сервис почты недоступен)")
                 continue
-            raise Letters2Fatal("LZT отказал в доступе (HTTP 403): проверьте право market у токена и доступ к API")
+            raise Letters2Fatal(f"LZT отказал (HTTP 403): {_safe_reason(payload, mailbox) or 'без пояснения'}")
         if status == 429:
             limiter.block(_retry_after(response))
             failed("Превышен лимит запросов LZT (HTTP 429)")

@@ -6,6 +6,6 @@ beautifulsoup4>=4.12,<5
 psycopg[binary]>=3.2,<4
 funpay-sdk==0.1.2
 playwright>=1.47,<2
-telethon>=1.36,<2
+telethon>=1.40,<2
 Pillow>=10,<13
 lxml>=5.2,<7

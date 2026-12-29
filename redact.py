@@ -5,7 +5,7 @@ import os
 import re
 
 SECRET_ENV = ("BOT_TOKEN", "GOLDEN_KEY", "DATABASE_URL", "LZT_TOKEN", "DEEPSEEK_API_KEY",
-              "TG_API_HASH", "PUSHCUT_URL")
+              "TG_API_HASH", "PUSHCUT_URL", "FUNPAY_WITHDRAW_ADDRESS", "SHORTCUT_KEY")
 MASK = "[скрыто]"
 PATTERNS = (
     (re.compile(r"(?i)(password|email_password|passwd|token|golden_key|secret)(=|%3D|[\"']?\s*:\s*[\"']?)[^&\s\"']+"),

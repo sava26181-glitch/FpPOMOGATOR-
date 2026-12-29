@@ -6,6 +6,8 @@ import store
 import features
 import code_delivery
 import orders
+import gifts
+import track
 from redact import redact
 from funpay import FunPayClient, NewMessageEvent, NewOrderEvent, Runner
 from funpay_chat import Account
@@ -201,6 +203,24 @@ code_tasks = set()  # фоновые поиски кода
 CALL = re.compile(r"!продавец|позов\w+ (продавца|оператора|человека)|(к|нужен) (продавцу|продавец|оператор|человек)|а не к тебе", re.I)
 HELLO = re.compile(r"^\s*(здравствуйте|здравствуй|привет|добрый (день|вечер))[!,.\s]*", re.I)
 
+manual = {}  # чат -> до какого времени продавец отвечает сам и бот молчит
+
+def pause_ai(chat_id):
+    minutes = max(0, int(os.getenv("AI_PAUSE_MINUTES", "15")))
+    manual[str(chat_id)] = time.monotonic() + minutes * 60
+
+def paused(chat_id):
+    return manual.get(str(chat_id), 0) > time.monotonic()
+
+def note_own_message(client, m):
+    """Сообщение с вашего аккаунта, которое бот не отправлял, значит вы пишете сами."""
+    if m.author_id != client.user_id or m.is_system:
+        return
+    plain = lambda x: " ".join(str(x).split())
+    if not m.text or plain(m.text) not in {plain(x) for x in list(sent)}:
+        pause_ai(m.chat_id)
+        track.clear(m.chat_id)
+
 def golden_key():
     return os.environ["GOLDEN_KEY"].strip()
 
@@ -227,6 +247,9 @@ async def tell_owner(text):
 
 async def send_direct(chat_id, text):
     """Отправка без Runner: нужна, когда поиск кода продолжается после перезапуска."""
+    if track.HANDOFF.search(text):
+        name = features.CHATS.get(chat_id, {}).get("name") or f"Чат {chat_id}"
+        await asyncio.to_thread(track.mark, chat_id, name, text)
     await asyncio.wait_for(asyncio.to_thread(features.reply, chat_id, text), SEND_TIMEOUT)
 
 def is_new(m):
@@ -244,6 +267,7 @@ def is_new(m):
 
 async def dispatch(client, m):
     """Сообщения одного чата идут по порядку, разные чаты друг друга не ждут."""
+    note_own_message(client, m)  # до очереди чата: ответ ИИ, который уже готовится, надо отменить
     lock = chat_locks.setdefault(m.chat_id, asyncio.Lock())
     try:
         async with lock:
@@ -265,7 +289,12 @@ async def on_message(client, m):
 
     features.CHATS.pop(m.chat_id, None)
     features.CHATS[m.chat_id] = {"name": str(getattr(m, "author", None) or f"Чат {m.chat_id}"), "text": m.text[:200]}
+    async def need_me():
+        await asyncio.to_thread(track.mark, m.chat_id, features.CHATS.get(m.chat_id, {}).get("name", m.chat_id), m.text)
+
     async def send(chat_id, text):
+        if track.HANDOFF.search(text):
+            await need_me()
         sent.add(text.strip())
         await asyncio.wait_for(client.chats.send_message(chat_id, text), SEND_TIMEOUT)
 
@@ -282,7 +311,17 @@ async def on_message(client, m):
         spawn(autobuy.buyer_code(m.chat_id, m.text, send_code, m.author_id), code_tasks)
         return
 
+    if gifts.COMMAND.match(m.text):
+        if await asyncio.wait_for(gifts.set_username(m.chat_id, m.author_id, m.text), MESSAGE_TIMEOUT - 5):
+            return
+
     if f" {m.chat_id}," in cfg["blacklist"]:  # вы отключили бота в этом чате
+        await need_me()
+        return
+    if paused(m.chat_id):  # вы сами ведёте этот чат
+        await need_me()
+        if CALL.search(m.text):
+            await tell_owner(f"Зовут продавца, чат {m.chat_id}:\n{m.text}")
         return
     if CALL.search(m.text):
         await send(m.chat_id, "Позвал продавца, он ответит здесь.")
@@ -318,6 +357,9 @@ async def on_message(client, m):
         except Exception:
             logging.exception("Не удалось отправить резервный ответ покупателю")
         await tell_owner(f"ИИ не смог ответить: {e}\nСообщение: {m.text}")
+        return
+    if paused(m.chat_id):  # вы написали, пока ИИ думал
+        history.pop()
         return
     if len(answer) > 700:  # длинный, но нормальный ответ сокращаем до последнего целого предложения
         answer = re.match(r"(?s).{1,699}[.!?…](?=\s|$)|.{1,700}", answer)[0]
@@ -377,6 +419,8 @@ def greet_paid(acc, order):
     # Системное сообщение об оплате не зависит от переключателя DeepSeek.
     if f" {order['chat_id']}," in store.settings()["blacklist"]:
         return
+    if gifts.is_gift(acc, order["order_id"]):
+        return
     sent.add(PAID)
     acc.send_message(order["chat_id"], PAID)
 
@@ -418,6 +462,10 @@ async def watch_reviews():
             await asyncio.to_thread(review_once)
         except Exception:
             logging.exception("Ошибка проверки заказов")
+        try:
+            await gifts.tick()
+        except Exception:
+            logging.exception("Ошибка выдачи подарков")
         try:
             await asyncio.wait_for(orders_wake.wait(), 60)
             await asyncio.sleep(2)  # даём заказу появиться в списке продаж

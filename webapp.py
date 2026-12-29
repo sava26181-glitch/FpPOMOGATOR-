@@ -8,6 +8,8 @@ import tg_account
 import features
 import stats
 import store
+import withdraw
+import track
 from redact import redact
 
 HERE = Path(__file__).parent
@@ -61,6 +63,8 @@ def lzt_save(body):
             f[key] = str(value).strip()
     if "extra" in body:
         f["extra"] = {k: str(v) for k, v in body["extra"].items() if (k.startswith("fields[") or k == "server_id") and v}
+    for link in autobuy.links(f):
+        autobuy.link_params(link)  # неверную ссылку не сохраняем
     autobuy.save("lzt_filters", f)
     if "auto" in body:
         autobuy.save("lzt_auto", bool(body["auto"]))
@@ -101,6 +105,11 @@ async def start(load_form, create_lot):
         elif name == "refresh":
             snapshot()
             return dashboard()
+        elif name == "withdraw":
+            return withdraw.state()
+        elif name == "withdraw_save":
+            withdraw.set_config(**{k: body[k] for k in ("threshold", "limit", "auto") if k in body})
+            return withdraw.state()
         elif name == "lzt":
             return lzt()
         elif name == "lzt_sold":
@@ -118,7 +127,10 @@ async def start(load_form, create_lot):
         elif name == "raise":
             return {"lines": features.raise_lots()}
         elif name == "reply":
+            import funpay_helper
+            funpay_helper.pause_ai(body["id"])
             features.reply(body["id"], body["text"][:1000])
+            track.clear(body["id"])
             return {"ok": True}
         elif name == "block":
             mark = f" {body['id']},"
@@ -141,6 +153,9 @@ async def start(load_form, create_lot):
                 return web.json_response({"ok": True, "started": True,
                                           "message": "Покупка запущена. Этапы и результат придут в Telegram."},
                                          status=202)
+            if request.match_info["name"] == "withdraw_offer":
+                await withdraw.offer()  # сама заявка уходит только после кнопки в чате
+                return web.json_response({"ok": True})
             if request.match_info["name"] == "lzt_publish":
                 started = autobuy.start_publish((await request.json())["id"])
                 return web.json_response({"ok": True, "started": started}, status=202)
@@ -168,7 +183,17 @@ async def start(load_form, create_lot):
     async def health(request):
         return web.json_response({"ok": True})
 
+    async def shortcut(request):
+        """Отчёт для «Команд» iPhone: только чтение, по отдельному ключу в заголовке."""
+        key = os.getenv("SHORTCUT_KEY", "").strip()
+        if len(key) < 16:
+            return web.Response(status=404)
+        if not hmac.compare_digest(request.headers.get("X-Key", "").encode(), key.encode()):
+            return web.Response(status=403, text="Неверный ключ")
+        return web.Response(text=await asyncio.to_thread(track.report))
+
     app = web.Application()
+    app.add_routes([web.get("/shortcut", shortcut)])
     app.add_routes([web.get("/tg", tg_page), web.post("/tg/{step}", tg_api)])
     app.add_routes([web.get("/", index), web.get("/healthz", health), web.static("/static", HERE / "static"), web.post("/api/{name}", api)])
     runner = web.AppRunner(app)
