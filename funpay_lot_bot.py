@@ -118,10 +118,7 @@ def save_offer(data):
     r = acc.http.post(BASE + "/lots/offerSave", data=data, timeout=40, headers={
         "x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
         "referer": f"{BASE}/lots/offerEdit?offer={data['offer_id']}"})
-    r.raise_for_status()
-    answer = r.json()
-    if answer.get("error") or answer.get("errors"):
-        raise ValueError(f"FunPay отклонил изменения лота: {error_text(answer)}")
+    save_answer(r)
 
 def form_fields(form):
     data, options = {}, {}
@@ -167,6 +164,22 @@ def error_text(answer):
     lines = [f"{p[0]}: {p[1]}" if isinstance(p, (list, tuple)) and len(p) == 2 else str(p) for p in pairs]
     return "; ".join(lines) or str(answer.get("msg") or answer.get("error"))
 
+def save_answer(r):
+    """Ответ offerSave. Причину отказа FunPay присылает и вместе с кодом 400, поэтому читаем тело."""
+    try:
+        answer = r.json()
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict) and (answer.get("error") or answer.get("errors")):
+        raise ValueError(f"FunPay отклонил лот (HTTP {r.status_code}): {error_text(answer)}")
+    if r.status_code >= 400 and r.status_code < 500:
+        text = BeautifulSoup(r.text or "", "html.parser").get_text(" ", strip=True)[:300]
+        raise ValueError(f"FunPay не принял лот: HTTP {r.status_code}. {text or 'без пояснения'}")
+    r.raise_for_status()
+    if not isinstance(answer, dict):
+        raise requests.RequestException("ответ не JSON")
+    return answer
+
 def create_lot(lot):
     node, acc = str(lot["раздел"]).strip(), connect()
     data, _ = load_form(node, acc)  # свежий csrf_token формы
@@ -182,12 +195,10 @@ def create_lot(lot):
         r = acc.http.post(BASE + "/lots/offerSave", data=data, timeout=40, headers={
             "x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
             "referer": f"{BASE}/lots/offerEdit?node={node}"})
-        r.raise_for_status()
-        answer = r.json()
-        if not isinstance(answer, dict):
-            raise ValueError
-    except (requests.RequestException, ValueError) as exc:
-        problem = type(exc).__name__
+        save_answer(r)
+    except requests.RequestException as exc:
+        code = getattr(exc.response, "status_code", None)
+        problem = f"HTTP {code}" if code else type(exc).__name__
     if problem:  # ответ не дошёл, но лот мог появиться
         try:
             if find_offer(acc, node, lot["название"]):
@@ -195,8 +206,6 @@ def create_lot(lot):
         except Exception:
             logging.warning("не удалось проверить список лотов")
         raise ValueError(f"FunPay не подтвердил создание лота ({problem}). Проверьте свои лоты перед повтором")
-    if answer.get("error") or answer.get("errors"):
-        raise ValueError(f"FunPay отклонил лот: {error_text(answer)}")
 
 def lot_exists(node, title):
     return find_offer(connect(), str(node).strip(), title)
