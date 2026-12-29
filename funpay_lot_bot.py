@@ -26,6 +26,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKe
 import funpay_helper
 from funpay_chat import Account
 import orders
+import withdraw
 from redact import setup_logging
 
 BASE = "https://funpay.com"
@@ -100,7 +101,29 @@ def offer_form(acc, node):
 
 def load_form(node, acc=None):
     """Возвращает (поля формы, варианты выпадающих списков)."""
-    form = offer_form(acc or connect(), node)
+    return form_fields(offer_form(acc or connect(), node))
+
+def load_offer(offer_id, acc=None):
+    """Поля уже существующего своего лота."""
+    form = find_form((acc or connect()).page(f"/lots/offerEdit?offer={int(offer_id)}"))
+    data = form_fields(form)[0] if form is not None else {}
+    # чужой или удалённый лот: сохранение такой формы могло бы создать новый
+    if str(data.get("offer_id")) != str(offer_id) or not data.get("node_id"):
+        raise ValueError(f"FunPay не открыл лот {offer_id} для редактирования. Это точно ваш лот?")
+    return data
+
+def save_offer(data):
+    acc = connect()
+    data = {**data, "csrf_token": load_offer(data["offer_id"], acc).get("csrf_token", "")}
+    r = acc.http.post(BASE + "/lots/offerSave", data=data, timeout=40, headers={
+        "x-requested-with": "XMLHttpRequest", "x-csrf-token": acc.csrf,
+        "referer": f"{BASE}/lots/offerEdit?offer={data['offer_id']}"})
+    r.raise_for_status()
+    answer = r.json()
+    if answer.get("error") or answer.get("errors"):
+        raise ValueError(f"FunPay отклонил изменения лота: {error_text(answer)}")
+
+def form_fields(form):
     data, options = {}, {}
     for el in form.select("input[name], textarea[name], select[name]"):
         name = el["name"]
@@ -312,10 +335,12 @@ async def main():
     setup_logging()
     init()
     orders.init()
+    withdraw.init()
     bot = Bot(os.environ["BOT_TOKEN"])
     # до запуска панели: покупку можно начать сразу после открытия Mini App
     autobuy._create_lot, autobuy._load_form, autobuy._lot_exists = create_lot, load_form, lot_exists
     autobuy._send = lambda t, **kw: bot.send_message(OWNER, t[:4000], **kw)
+    autobuy._load_offer, autobuy._save_offer = load_offer, save_offer
     await webapp.start(load_form, create_lot)
     url = os.getenv("RENDER_EXTERNAL_URL")
     if url:
