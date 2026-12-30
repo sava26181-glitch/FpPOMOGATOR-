@@ -2,7 +2,9 @@
 
 Документация: https://lzt-market.readme.io/reference/managinggetletters2
 Ответ 200: {"email", "letters": [{"from", "date", "textPlain", "textHtml"}], "system_info"}.
-Лимит /letters и /letters2 общий: 5 запросов в минуту.
+Лимит /letters и /letters2 общий: 5 запросов в минуту (меняется через LETTERS_PER_MINUTE,
+после HTTP 429 бот возвращается к 5). Повторы после retry_request в нём не считаются,
+пока LZT не ответил 429.
 """
 import hashlib
 import json
@@ -18,8 +20,13 @@ import requests
 
 log = logging.getLogger(__name__)
 API_URL = "https://api.lzt.market/letters2"
-CODE_RE = re.compile(r"(?<![\w#&.,/=-])\d{6}(?![\w/=-])")
-CONTEXT_RE = re.compile(r"(?i)(verif|security|login|log in|sign in|one[- ]time|code|код|подтвержд|безопасност|вход)")
+# границы только по латинице: в японском и китайском код стоит вплотную к буквам
+CODE_RE = re.compile(r"(?<![A-Za-z0-9_#&.,/=-])\d{6}(?![A-Za-z0-9_/=-])")
+# слова о подтверждении на всех языках писем Epic
+CONTEXT_RE = re.compile(
+    r"(?i)(verif|security|login|log in|sign in|one[- ]time|code|codice|c[oó]digo|\bkod|do[gğ]rula|güvenlik|"
+    r"seguridad|seguran[çc]a|sicurezza|код|подтвержд|безопасност|вход|"
+    r"コード|認証|认证|验证|驗證|代码|代碼|코드|인증|رمز|รหัส)")
 RETRY_REQUEST_MAX = 100  # столько повторов разрешает документация
 
 
@@ -39,6 +46,7 @@ class RateLimiter:
     def __init__(self, calls=5, period=60.0):
         self.calls, self.period = calls, period
         self.used, self.blocked_until = deque(), 0.0
+        self.strict = False  # LZT уже отвечал 429: считаем каждый запрос
         self.lock = threading.Lock()
 
     def acquire(self, deadline):
@@ -54,15 +62,26 @@ class RateLimiter:
                 if not wait:
                     wait = self.period - (now - self.used[0])
             if now + wait > deadline:
-                raise Letters2Error("Очередь к Letters 2 занята (лимит LZT: 5 запросов в минуту)")
+                raise Letters2Error("Очередь к Letters 2 занята (лимит запросов LZT в минуту)")
             time.sleep(min(wait + 0.05, 5))
 
     def block(self, seconds):
         with self.lock:
             self.blocked_until = max(self.blocked_until, time.monotonic() + seconds)
 
+    def slow_down(self):
+        with self.lock:
+            self.calls, self.strict = min(self.calls, 5), True
 
-limiter = RateLimiter()
+
+def _per_minute():
+    try:
+        return max(1, int(os.getenv("LETTERS_PER_MINUTE", "5")))
+    except ValueError:
+        return 5
+
+
+limiter = RateLimiter(calls=_per_minute())
 
 
 # ---------- почты ----------
@@ -166,6 +185,23 @@ def _code_in(text):
     return codes[0] if len(codes) == 1 else None
 
 
+def _standalone(html, text):
+    """Шесть цифр отдельным блоком письма: так Epic показывает код на любом языке."""
+    html = unescape(re.sub(r"(?is)<!--.*?-->|<(style|head|script)\b[^>]*>.*?</\1\s*>", " ", str(html or "")))
+    found = re.findall(r">\s*(\d{6})\s*<", html) + re.findall(r"(?m)^\s*(\d{6})\s*$", text)
+    codes = list(dict.fromkeys(found))
+    return codes[0] if len(codes) == 1 else None
+
+
+def _letter_code(letter):
+    subject = str(letter.get("subject") or "")
+    text = str(letter.get("textPlain") or letter.get("text") or "")
+    html = letter.get("textHtml")
+    plain = _plain(html)
+    code = _standalone(html, text) if CONTEXT_RE.search(f"{subject} {text} {plain}") else None
+    return code or _code_in(f"{subject} {text}") or _code_in(f"{subject} {plain}")
+
+
 def extract_codes(letters, since, max_age=900):
     """[(дата, код)] из свежих писем Epic, новые первыми."""
     if isinstance(letters, dict):
@@ -181,9 +217,7 @@ def extract_codes(letters, since, max_age=900):
             continue
         if not _from_epic(letter):
             continue
-        subject = str(letter.get("subject") or "")
-        code = (_code_in(subject + " " + str(letter.get("textPlain") or letter.get("text") or ""))
-                or _code_in(subject + " " + _plain(letter.get("textHtml"))))
+        code = _letter_code(letter)
         if code:
             result.append((stamp, code))
     return sorted(result, reverse=True)
@@ -192,6 +226,28 @@ def extract_codes(letters, since, max_age=900):
 def extract_epic_code(letters, since, max_age=900):
     codes = extract_codes(letters, since, max_age)
     return codes[0][1] if codes else None
+
+
+def describe(letters, since=0, max_age=900):
+    """Сводка для продавца, почему нет кода. Без адресов, паролей и самих кодов."""
+    if isinstance(letters, dict):
+        letters = list(letters.values())
+    letters = [x for x in letters or [] if isinstance(x, dict)]
+    epic = [x for x in letters if _from_epic(x)]
+    now = time.time()
+    text = f"писем получено: {len(letters)}, от Epic: {len(epic)}"
+    undated = sum(1 for x in letters if not _timestamp(x))
+    if undated:
+        text += f", без даты: {undated}"
+    newest = max((_timestamp(x) for x in epic), default=0)
+    if newest:
+        text += f", последнее от Epic {int(max(0, now - newest) // 60)} мин назад"
+    fresh = [x for x in epic if _timestamp(x) >= since and now - _timestamp(x) <= max_age]
+    codes = extract_codes(letters, since, max_age)
+    text += f", свежих писем с кодом: {len(codes)}"
+    if fresh and not codes:
+        text += ". Свежее письмо Epic есть, но код в нём не распознан: пришлите скрин письма разработчику"
+    return text
 
 
 # ---------- запрос ----------
@@ -233,6 +289,7 @@ def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     end = time.monotonic() + (deadline or 180)
     failures = retries = 0
+    repeat = False  # повтор того же запроса после retry_request
 
     def pause(seconds, reason):
         if time.monotonic() + seconds >= end:
@@ -247,7 +304,9 @@ def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=
         pause(retry_delay * failures, reason)
 
     while True:
-        limiter.acquire(end)
+        if not repeat or limiter.strict:
+            limiter.acquire(end)
+        repeat = False
         left = max(1.0, end - time.monotonic())
         # Исключения requests содержат URL с паролем, поэтому дальше идёт только имя типа.
         problem = None
@@ -269,6 +328,7 @@ def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=
                 raise Letters2Fatal("LZT: неверный или просроченный токен (HTTP 401)")
             if status == 429:
                 limiter.block(_retry_after(response))
+                limiter.slow_down()
             failed(f"LZT вернул не JSON-объект (HTTP {status})")
             continue
         text = _errors(payload).lower()
@@ -277,6 +337,7 @@ def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=
             if retries >= RETRY_REQUEST_MAX:
                 raise Letters2Error("LZT просит повторить запрос; исчерпан лимит повторов")
             pause(retry_delay, "LZT просит повторить запрос")
+            repeat = True
             continue
         if status == 401:
             raise Letters2Fatal("LZT: неверный или просроченный токен (HTTP 401)")
@@ -292,6 +353,7 @@ def get_letters(mailbox, *, timeout=90, max_attempts=4, retry_delay=2, deadline=
             raise Letters2Fatal(f"LZT отказал (HTTP 403): {_safe_reason(payload, mailbox) or 'без пояснения'}")
         if status == 429:
             limiter.block(_retry_after(response))
+            limiter.slow_down()
             failed("Превышен лимит запросов LZT (HTTP 429)")
             continue
         if status >= 500:

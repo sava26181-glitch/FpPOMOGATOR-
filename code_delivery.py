@@ -11,19 +11,38 @@ import letters2
 import orders
 
 log = logging.getLogger("codes")
-COMMAND = re.compile(r"^\s*[!/]?\s*(?:код|code)(?:\s+#?([a-z0-9]{6,12}))?\s*[.!?]*\s*$", re.I)
+_WORD = r"(?:к[оo]д|[cс][оo]d[eе]|kod)"  # в том числе с латинскими буквами вместо русских
+# вся фраза — просьба о коде: «код», «дайте код пж», «код U862P7TT»
+ASK = re.compile(r"^\s*[!/]?\s*(?:(?:дайте|дай|скиньте|скинь|отправьте|отправь|нужен|можно|мне|пожалуйста|пж|плиз)[\s,]+)*" + _WORD
+                 + r"(?:[\s,]+(?:пж|пжл|пожалуйста|плиз|pls|please))?(?:\s+#?([a-z0-9]{6,12}))?\s*[.!?)]*\s*$", re.I)
+# «!код» внутри короткого сообщения
+MARKED = re.compile(r"(?<![\w/.:=-])[!/]\s*" + _WORD + r"(?!\w)", re.I)
+ORDER = re.compile(r"(?<!\w)#?((?=[a-z0-9]*\d)[a-z0-9]{8})(?!\w)", re.I)
 WAIT = 900        # сколько ждём письмо
-POLL = 20         # пауза между проверками одного ящика
+POLL = 12         # пауза между началами проверок при лимите 5 в минуту
+WARN_AFTER = 120  # через столько секунд без кода предупреждаем продавца
 MAX_CODES = 5     # кодов на один заказ
-EARLY = 180       # письмо могло прийти чуть раньше, чем бот заметил оплату
+EARLY = 600       # письмо могло прийти раньше, чем бот заметил оплату (перезапуск, сон сервера)
 
 FALLBACK = "Не получилось получить код автоматически. Продавец проверит заказ и ответит здесь."
 _busy = set()     # заказы, по которым код уже ищется
 _chats = set()    # чаты, где команда ещё проверяется
 
 
+def parse(text):
+    """(просят ли код, номер заказа или None)."""
+    text = str(text or "")
+    exact = ASK.match(text)
+    if exact:
+        return True, exact[1]
+    if len(text) <= 80 and MARKED.search(text):
+        number = ORDER.search(text)
+        return True, number[1] if number else None
+    return False, None
+
+
 def is_command(text):
-    return bool(COMMAND.match(str(text or "")))
+    return parse(text)[0]
 
 
 def shared_allowed():
@@ -57,10 +76,12 @@ def _blocker(order):
     return None
 
 
-def find_letter(order):
+def find_letter(order, seen=None):
     """Самый новый подходящий код: (дата, код) или None. Пароль живёт только внутри вызова."""
     letters = letters2.get_letters(orders.mailbox_of(order["mailbox_key"]), deadline=150)
     since = max(order["paid_at"] - EARLY, orders.last_sent_date(order["order_id"]))
+    if seen is not None:
+        seen["note"] = letters2.describe(letters, since, WAIT)
     for date, code in letters2.extract_codes(letters, since, WAIT):
         if orders.claim_code(order, date, code) == "reserved":
             return date, code
@@ -82,10 +103,11 @@ async def _send_code(order, chat_id, code, reply):
 async def _search(order, chat_id, reply, notify, until):
     """Ждёт письмо и отправляет код. Заказ перепроверяется перед самой отправкой."""
     order_id, error, reported = order["order_id"], None, False
+    begun, seen, told = time.monotonic(), {}, False
     while True:
-        found = None
+        found, started = None, time.monotonic()
         try:
-            found = await asyncio.to_thread(find_letter, order)
+            found = await asyncio.to_thread(find_letter, order, seen)
             error = None
         except letters2.Letters2Error as exc:
             if exc.fatal:
@@ -110,11 +132,18 @@ async def _search(order, chat_id, reply, notify, until):
             log.info("заказ %s: код выдан", order_id)
             await _quiet(notify, f"Код по заказу #{order_id} выдан покупателю {order['buyer']}")
             return
-        if time.time() + POLL >= until:
+        if time.monotonic() - begun >= WARN_AFTER and not told and seen:
+            told = True
+            await _quiet(notify, f"Код по заказу #{order_id} всё ещё не найден: {seen['note']}. Ищу дальше.")
+        period = POLL * 5 / letters2.limiter.calls  # ровно по лимиту, без пачек и простоев
+        if time.time() + period >= until:
             break
-        await asyncio.sleep(POLL)
+        # период считаем от начала проверки: долгий ответ LZT не добавляет лишнюю паузу
+        await asyncio.sleep(max(0.0, period - (time.monotonic() - started)))
     if error:
         raise error
+    if seen:
+        await _quiet(notify, f"Код по заказу #{order_id} не найден: {seen['note']}")
     await reply(chat_id, "Свежего кода нет. Запросите его в Epic Games ещё раз и через минуту напишите !код")
 
 
@@ -139,19 +168,19 @@ async def _run(order, chat_id, reply, notify, until):
 
 async def handle(chat_id, author_id, text, reply, notify):
     """Команда !код. True, если сообщение обработано."""
-    match = COMMAND.match(str(text or ""))
-    if not match:
+    asked, wanted = parse(text)
+    if not asked:
         return False
     if chat_id in _chats:
         return True
     _chats.add(chat_id)
     try:
-        order = await _pick(chat_id, author_id, match[1], reply, notify)
+        order = await _pick(chat_id, author_id, wanted, reply, notify)
         if order is None:
             return True
         until = time.time() + WAIT
         await asyncio.to_thread(orders.update, order["order_id"], code_until=until, chat_id=str(chat_id))
-        await _quiet(reply, chat_id, "Ищу код в письмах, это может занять до 15 минут, пришлю сам.")
+        await _quiet(reply, chat_id, "Ищу код в письмах. Если ещё не запрашивали его в Epic Games, запросите сейчас — пришлю сам.")
     except Exception as exc:
         log.exception("команда !код")
         await _quiet(notify, f"Не смог проверить заказ в чате {chat_id} ({type(exc).__name__}): {exc}"[:4000])
