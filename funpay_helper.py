@@ -7,6 +7,7 @@ import features
 import code_delivery
 import orders
 import gifts
+import stars
 import track
 from redact import redact
 from funpay import FunPayClient, NewMessageEvent, NewOrderEvent, Runner
@@ -314,6 +315,10 @@ async def on_message(client, m):
     if gifts.COMMAND.match(m.text):
         if await asyncio.wait_for(gifts.set_username(m.chat_id, m.author_id, m.text), MESSAGE_TIMEOUT - 5):
             return
+    if stars.COMMAND.match(m.text):  # покупка на Fragment идёт дольше таймаута сообщения
+        if any(r["buyer_id"] == str(m.author_id) for r in await asyncio.to_thread(stars.rows, "state = 'need_user'")):
+            spawn(stars.set_username(m.chat_id, m.author_id, m.text), code_tasks)
+            return
 
     if f" {m.chat_id}," in cfg["blacklist"]:  # вы отключили бота в этом чате
         await need_me()
@@ -419,7 +424,7 @@ def greet_paid(acc, order):
     # Системное сообщение об оплате не зависит от переключателя DeepSeek.
     if f" {order['chat_id']}," in store.settings()["blacklist"]:
         return
-    if gifts.is_gift(acc, order["order_id"]):
+    if gifts.is_gift(acc, order["order_id"]) or stars.is_stars(acc, order["order_id"]):
         return
     sent.add(PAID)
     acc.send_message(order["chat_id"], PAID)
@@ -466,6 +471,10 @@ async def watch_reviews():
             await gifts.tick()
         except Exception:
             logging.exception("Ошибка выдачи подарков")
+        try:
+            await stars.tick()
+        except Exception:
+            logging.exception("Ошибка продажи звёзд")
         try:
             await asyncio.wait_for(orders_wake.wait(), 60)
             await asyncio.sleep(2)  # даём заказу появиться в списке продаж

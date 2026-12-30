@@ -8,4 +8,5 @@ funpay-sdk==0.1.2
 playwright>=1.47,<2
 telethon>=1.40,<2
 Pillow>=10,<13
+fragment-api-lib==1.1.0
 lxml>=5.2,<7

@@ -1110,7 +1110,9 @@ async def mail_cmd(m: Message, command: CommandObject):
         await m.answer("Проверяю почту…")
         box = deal_mailbox(args[0]) or letters2.mailbox(args[0])  # номер сделки из /deals или ID почты
         letters = await asyncio.to_thread(letters2.get_letters, box, deadline=120)
-        await m.answer(f"Почта #{args[0]} доступна: {letters2.describe(letters)}", parse_mode=None)
+        codes = letters2.extract_codes(letters, 0)
+        await m.answer(f"Почта #{args[0]} доступна. Писем: {len(letters)}, "
+                       f"свежих писем с кодом Epic: {len(codes)}")
     except Exception as e:
         await m.answer(f"Не получилось: {e}"[:4000], parse_mode=None)
 
@@ -1205,6 +1207,7 @@ HELP = """/menu: кнопки автобая
 /collage ссылка: картинки аккаунта без покупки
 /fields 248 и /lotfield: поля раздела
 /gifts: автовыдача подарков за звёзды
+/stars: автопродажа звёзд через Fragment
 /orders: заказы и выдача кодов, /mail: почты для кодов
 /mail НОМЕРСДЕЛКИ: проверить почту аккаунта
 Ручной лот: раздел:, название:, цена:, описание:, товары:
