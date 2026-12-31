@@ -28,12 +28,11 @@ COMMAND = re.compile(r"(?i)^\s*!(?:юз|user)\s+(\S+)\s*$")
 EMOJI = {"мишка": "🧸", "bear": "🧸", "сердце": "💝", "сердечко": "💝", "heart": "💝"}
 MAX_COUNT = 10  # больше подарков на один заказ только вручную
 DAY_LIMIT = 150
+# сколько звёзд получает покупатель, если обменяет подарок: цена подарка -> звёзды
+CONVERT = {15: 13, 25: 21, 50: 43, 100: 85}
 FIELDS = ("order_id", "buyer_id", "chat_id", "username", "stars", "emoji", "count", "sent",
           "state", "updated_at")
-STOCK_EVERY = 300  # секунд между проверками остатка; после выдачи проверяем сразу
 _lock = asyncio.Lock()
-_stock_at = float("-inf")
-_load_offer = _save_offer = None  # подключает funpay_lot_bot
 
 
 class GiftError(Exception):
@@ -88,19 +87,36 @@ def spent_today():
                     (midnight.timestamp(),))[0][0]
 
 
+def gifts_for_stars(ordered, price):
+    """Сколько подарков за price звёзд в заказе на ordered звёзд. 0: непонятно, только вручную."""
+    for unit in (price, CONVERT.get(price)):
+        if unit and ordered and ordered % unit == 0:
+            return ordered // unit
+    return 0
+
+
 def read_order(page):
     """(звёзды, эмодзи, количество, юзернейм) из страницы заказа или None, если лот не подарочный."""
     mark = MARK.search(f"{page.description}\n{page.title}")
     if not mark:
         return None
-    count, username = 1, ""
+    count, username, ordered = 1, "", None
     for name, value in page.params.items():
-        if re.match(r"колич|quantity|amount", name):
+        if re.search(r"(?i)зв[её]зд|stars", name):  # категория «Звёзды»: тут число звёзд, не подарков
+            found = re.search(r"\d+", re.sub(r"(?<=\d)\s(?=\d)", "", value))
+            ordered = int(found[0]) if found else 0
+        elif re.match(r"колич|quantity|amount", name):
             found = re.search(r"\d+", value)
             count = int(found[0]) if found else 1
         elif re.search(r"telegram|телеграм|username|юзернейм|юз", name):
             match = USERNAME.match(value)
             username = match[1] if match else ""
+    if ordered is not None:
+        # если есть ещё и «количество» больше 1, не угадываем
+        count = gifts_for_stars(ordered, int(mark[1])) if count == 1 else 0
+    elif count > MAX_COUNT:
+        # лот продаётся поштучно за звезду: «Количество: 13» это 13 звёзд, а не 13 подарков
+        count = gifts_for_stars(count, int(mark[1]))
     emoji = (mark[2] or "").lower()
     return int(mark[1]), EMOJI.get(emoji, emoji), count, username
 
@@ -178,88 +194,14 @@ async def problem(row, state, reason, buyer_text="Подарок не отпра
     await owner(f"Подарок по заказу #{row['order_id']}: {reason}. Отправлено {row['sent']} из {row['count']}.")
 
 
-def stock_lots():
-    return [x for x in str(store.settings().get("gift_lots") or "").split(",") if x]
-
-
-def lot_price(data):
-    """Цена подарка в звёздах из метки #gift в описании или названии лота."""
-    mark = MARK.search(f"{data.get('fields[desc][ru]', '')}\n{data.get('fields[summary][ru]', '')}")
-    return int(mark[1]) if mark else 0
-
-
-async def stars_balance():
-    async with tg_account.lock:
-        client = await tg_account.session_client()
-        try:
-            status = await client(functions.payments.GetStarsStatusRequest(peer=types.InputPeerSelf()))
-        finally:
-            await client.disconnect()
-    return int(status.balance.amount)
-
-
-async def add_lot(offer_id):
-    data = await asyncio.to_thread(_load_offer, offer_id)
-    if not lot_price(data):
-        raise ValueError("в описании лота нет метки #gift:15")
-    if "amount" not in data:
-        raise ValueError("у лота нет поля «наличие»")
-    store.set_setting("gift_lots", ",".join(dict.fromkeys(stock_lots() + [str(offer_id)])))
-
-
-async def sync_stock():
-    """Наличие в лотах = свободные звёзды // цена подарка. Ноль: лот выключается.
-
-    Включает обратно только те лоты, которые выключил сам. Возвращает строки отчёта.
-    """
-    lots = stock_lots()
-    if not lots:
-        return []
-    balance = await stars_balance()
-    # оплаченные, но ещё не выданные заказы свои звёзды уже заняли
-    reserved = sum(r["stars"] * (r["count"] - r["sent"]) for r in rows("state in ('new', 'need_user')"))
-    # сверх дневного лимита не продаём: такие заказы всё равно не выдались бы
-    free = max(0, min(balance - reserved, day_limit() - spent_today() - reserved))
-    report = []
-    for offer_id in lots:
-        try:
-            data = await asyncio.to_thread(_load_offer, offer_id)
-            price = lot_price(data)
-            if not price or "amount" not in data:
-                report.append(f"Лот {offer_id}: нет метки #gift или поля «наличие», пропускаю")
-                continue
-            left, new = free // price, dict(data)
-            flag, was = f"gift_off:{offer_id}", data.get("active") == "on"
-            ours = store.settings().get(flag) == "1"
-            if left:
-                new["amount"] = str(left)
-                if ours:
-                    new["active"] = "on"
-            else:
-                new.pop("active", None)
-            if new != data:
-                await asyncio.to_thread(_save_offer, new)
-            if not left and was:
-                store.set_setting(flag, "1")
-                await owner(f"Лот {offer_id} выключен: свободных звёзд {free}, нужно {price}")
-            elif left and ours:
-                store.set_setting(flag, "0")
-                await owner(f"Лот {offer_id} снова включён, наличие {left}")
-            state = "включён" if new.get("active") == "on" else "выключен"
-            report.append(f"Лот {offer_id}: {left} заказов по {price} зв., {state}")
-        except Exception as e:
-            log.warning("лот %s: наличие не обновлено (%s: %s)", offer_id, type(e).__name__, e)
-            report.append(f"Лот {offer_id}: не обновлён ({e})")
-    return report
-
-
 async def deliver(acc, row):
     order_id = row["order_id"]
     if not row["username"]:
         return await problem(row, "need_user", "нет юзернейма",
                              "Напишите ваш юзернейм Telegram так: !юз @username")
     if not 1 <= row["count"] <= MAX_COUNT:
-        return await problem(row, "failed", f"в заказе {row['count']} подарков, отправьте вручную")
+        return await problem(row, "failed", f"в заказе {row['count']} подарков, отправьте вручную" if row["count"]
+                             else "не понял, сколько подарков в заказе, отправьте вручную")
     async with tg_account.lock:
         try:
             client = await tg_account.session_client()
@@ -288,8 +230,6 @@ async def deliver(acc, row):
                 put(row, sent=row["sent"] + 1, state="new")
         finally:
             await client.disconnect()
-    global _stock_at
-    _stock_at = float("-inf")  # остаток изменился
     put(row, state="done")
     await tell(row["chat_id"], f"Подарок отправлен на @{row['username']}. "
                                "Проверьте и подтвердите, пожалуйста, заказ.")
@@ -322,10 +262,6 @@ async def tick():
                 put(row)
             if row["state"] == "new":
                 await deliver(acc, row)
-        global _stock_at
-        if stock_lots() and time.monotonic() - _stock_at >= STOCK_EVERY:
-            _stock_at = time.monotonic()
-            await sync_stock()
 
 
 async def set_username(chat_id, author_id, text):
@@ -349,8 +285,7 @@ async def set_username(chat_id, author_id, text):
 
 async def status_text():
     lines = [f"Автовыдача подарков: {'вкл' if enabled() else 'выкл'} (/gifts on|off)",
-             f"Сегодня: {spent_today()} из {day_limit()} звёзд (/gifts limit 300)",
-             f"Лоты с авто-наличием: {', '.join(stock_lots()) or 'нет'} (/gifts lot ссылка, /gifts stock)"]
+             f"Сегодня: {spent_today()} из {day_limit()} звёзд (/gifts limit 300)"]
     for r in rows("state in ('need_user', 'failed', 'unknown') order by updated_at desc limit 10"):
         lines.append(f"#{r['order_id']}: {r['state']}, @{r['username'] or '?'}, {r['sent']}/{r['count']}")
     return "\n".join(lines)
@@ -384,18 +319,6 @@ async def command(m: Message, command: CommandObject):
             store.set_setting("gifts", "0")
         elif args[:1] == ["limit"] and len(args) == 2 and args[1].isdigit():
             store.set_setting("gifts_limit", args[1])
-        elif args[:1] == ["lot"] and len(args) == 2:
-            found = re.search(r"(?:id=)?(\d+)$", args[1])
-            if not found:
-                return await m.answer("Пример: /gifts lot https://funpay.com/lots/offer?id=123")
-            async with _lock:
-                await add_lot(found[1])
-                return await m.answer("\n".join(await sync_stock()))
-        elif args[:1] == ["unlot"] and len(args) == 2:
-            store.set_setting("gift_lots", ",".join(x for x in stock_lots() if x != args[1]))
-        elif args[:1] == ["stock"]:
-            async with _lock:
-                return await m.answer("\n".join(await sync_stock()) or "Лотов нет: /gifts lot ссылка")
         elif args[:1] == ["test"]:
             return await m.answer((await check_account())[:4000], parse_mode=None)
         elif args[:1] == ["retry"] and len(args) == 2:
@@ -403,8 +326,13 @@ async def command(m: Message, command: CommandObject):
                 row = get(args[1].lstrip("#").upper())
                 if not row or row["state"] not in ("failed", "unknown", "need_user"):
                     return await m.answer("Такого незавершённого подарка нет, см. /gifts")
+                acc = await asyncio.to_thread(features.account)
+                if not row["sent"]:  # ничего не ушло: пересчитываем количество по странице заказа
+                    found = read_order(await asyncio.to_thread(acc.order_page, row["order_id"]))
+                    if found:
+                        row.update(stars=found[0], emoji=found[1], count=found[2])
                 put(row, state="new")
-                await deliver(await asyncio.to_thread(features.account), row)
+                await deliver(acc, row)
         await m.answer(await status_text(), parse_mode=None)
     except Exception as e:
         await m.answer(f"Не получилось: {e}"[:4000], parse_mode=None)
