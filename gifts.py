@@ -5,6 +5,7 @@
 неизвестно, ушёл подарок или нет, бот его не повторяет, а зовёт владельца.
 """
 import asyncio
+import json
 import logging
 import os
 import re
@@ -33,6 +34,9 @@ CONVERT = {15: 13, 25: 21, 50: 43, 100: 85}
 FIELDS = ("order_id", "buyer_id", "chat_id", "username", "stars", "emoji", "count", "sent",
           "state", "updated_at")
 _lock = asyncio.Lock()
+RESTOCK_SECONDS = 180  # как часто пересчитывать остаток без новых заказов
+_restocked = 0.0
+_load_offer = _save_offer = None  # чтение и сохранение лота, передаёт setup()
 
 
 class GiftError(Exception):
@@ -236,6 +240,91 @@ async def deliver(acc, row):
     await owner(f"Подарок по заказу #{order_id} отправлен @{row['username']}: {row['count']} × {row['stars']} зв.")
 
 
+# ---------- остаток в лотах по звёздам на аккаунте ----------
+def stock_lots():
+    return json.loads(store.settings().get("gifts_lots") or "{}")
+
+
+def save_lots(lots):
+    store.set_setting("gifts_lots", json.dumps(lots))
+
+
+def reserved_stars():
+    """Звёзды под оплаченные, но ещё не отправленные подарки."""
+    paid = {r[0] for r in store.db("select order_id from fp_orders where status = 'paid'")}
+    total = 0
+    for r in rows("state in ('new', 'sending', 'need_user', 'failed', 'unknown')"):
+        if r["order_id"] in paid:
+            count = r["count"]
+            if count > MAX_COUNT:  # старые записи, где звёзды приняты за количество подарков
+                count = gifts_for_stars(count, r["stars"]) or count
+            total += r["stars"] * max(count - r["sent"], 0)
+    return total
+
+
+async def balance():
+    async with tg_account.lock:
+        client = await tg_account.session_client()
+        try:
+            status = await client(functions.payments.GetStarsStatusRequest(peer=types.InputPeerSelf()))
+        finally:
+            await client.disconnect()
+    return status.balance.amount
+
+
+def update_lot(offer_id, lot, free):
+    """Ставит в лоте остаток. Выключает, когда звёзд не хватает на один подарок."""
+    data = dict(_load_offer(offer_id))
+    mark = MARK.search(f"{data.get('fields[desc][ru]', '')}\n{data.get('fields[summary][ru]', '')}")
+    if not mark:
+        raise GiftError("в описании лота нет метки #gift:15")
+    price = int(mark[1])
+    # сколько единиц «Количества» уходит на один подарок (13 звёзд покупателю за подарок за 15)
+    unit = lot.get("unit") or CONVERT.get(price, price)
+    pieces = max(free, 0) // price if price else 0
+    active = data.get("active") == "on"
+    note = ""
+    if pieces:
+        amount = str(pieces * unit)
+        turn_on = lot.get("off") and not active  # включаем только то, что выключили сами
+        if str(data.get("amount", "")) != amount or turn_on:
+            data["amount"] = amount
+            if turn_on:
+                data["active"] = "on"
+                note = "включён"
+            _save_offer(data)
+        lot["off"] = False
+    elif active:
+        data.pop("active")
+        _save_offer(data)
+        lot["off"] = True
+        note = "выключен: звёзды кончились"
+    return f"лот {offer_id}: подарков {pieces}, количество {pieces * unit}" + (f", {note}" if note else ""), note
+
+
+async def restock(force=False):
+    """Пересчитывает все подключённые лоты. Возвращает строки для владельца."""
+    global _restocked
+    lots = stock_lots()
+    if not lots or (not force and time.monotonic() - _restocked < RESTOCK_SECONDS):
+        return []
+    _restocked = time.monotonic()
+    stars = await balance()
+    reserve = await asyncio.to_thread(reserved_stars)
+    lines = [f"Звёзд: {stars}, отложено под заказы: {reserve}"]
+    for offer_id, lot in lots.items():
+        try:
+            line, note = await asyncio.to_thread(update_lot, offer_id, lot, stars - reserve)
+            if note:
+                await owner(f"Подарки: {line}")
+        except Exception as e:
+            line = f"лот {offer_id}: не обновлён ({type(e).__name__}: {e})"
+            log.warning(line)
+        lines.append(line)
+    await asyncio.to_thread(save_lots, lots)
+    return lines
+
+
 async def tick():
     """Новые оплаченные заказы с меткой #gift. Вызывается раз в минуту и при новом заказе."""
     if not enabled():
@@ -245,6 +334,7 @@ async def tick():
             await problem(row, "unknown", "сервер перезапустился во время отправки, проверьте в Telegram")
         acc = await asyncio.to_thread(features.account)
         since = float(store.settings().get("gifts_since") or 0)
+        changed = False
         for o in await asyncio.to_thread(orders.sync, acc, 30):
             if o["status"] != "paid" or o["paid_at"] < since:
                 continue
@@ -261,7 +351,12 @@ async def tick():
                     continue
                 put(row)
             if row["state"] == "new":
+                changed = True
                 await deliver(acc, row)
+        try:
+            await restock(force=changed)
+        except Exception as e:
+            log.warning("остаток в лотах не пересчитан: %s: %s", type(e).__name__, e)
 
 
 async def set_username(chat_id, author_id, text):
@@ -319,6 +414,26 @@ async def command(m: Message, command: CommandObject):
             store.set_setting("gifts", "0")
         elif args[:1] == ["limit"] and len(args) == 2 and args[1].isdigit():
             store.set_setting("gifts_limit", args[1])
+        elif args[:1] == ["lot"] and len(args) in (2, 3):
+            found = re.search(r"(?:(?:id|offer)=|^)(\d+)", args[1])
+            if not found or (len(args) == 3 and not args[2].isdigit()):
+                return await m.answer("Пример: /gifts lot https://funpay.com/lots/offer?id=123")
+            async with _lock:
+                lots = stock_lots()
+                lots[found[1]] = {"unit": int(args[2]) if len(args) == 3 else 0, "off": False}
+                save_lots(lots)
+                return await m.answer("\n".join(await restock(force=True))[:4000], parse_mode=None)
+        elif args[:1] == ["unlot"] and len(args) == 2:
+            async with _lock:
+                lots = stock_lots()
+                found = lots.pop(args[1], None)
+                save_lots(lots)
+            return await m.answer("Лот убран из пересчёта" if found else "Такого лота нет в списке")
+        elif args[:1] == ["stock"]:
+            async with _lock:
+                lines = await restock(force=True)
+            return await m.answer("\n".join(lines)[:4000] or "Лотов нет. Добавить: /gifts lot ссылка",
+                                  parse_mode=None)
         elif args[:1] == ["test"]:
             return await m.answer((await check_account())[:4000], parse_mode=None)
         elif args[:1] == ["retry"] and len(args) == 2:
@@ -338,5 +453,7 @@ async def command(m: Message, command: CommandObject):
         await m.answer(f"Не получилось: {e}"[:4000], parse_mode=None)
 
 
-def setup(dp, mine):
+def setup(dp, mine, load_offer, save_offer):
+    global _load_offer, _save_offer
+    _load_offer, _save_offer = load_offer, save_offer
     dp.message.register(command, Command("gifts"), mine)
